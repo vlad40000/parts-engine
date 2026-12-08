@@ -139,7 +139,7 @@ export default async function MachinePage({ params }: { params: Promise<{ id: st
             {parts.map((p) => (
               <tr key={p.mpn_canonical} className={p.state ? "opacity-50" : ""}>
                 <td className="text-xs"><PartDiagramReferences references={diagramReferences.get(canonicalizeMpn(p.bomMpnDisplay))} fallback={p.diagram_id} /></td>
-                <td><Link className="mono text-accent hover:underline" href={`/mpns/${encodeURIComponent(p.mpn_canonical)}`}>{p.mpn_display}</Link></td>
+                <td><Link className="mono text-accent hover:underline" href={`/mpns/${encodeURIComponent(p.mpn_canonical)}`}>{p.mpn_display}</Link><br/><Link className="text-xs text-accent underline" href={`/mpns/${encodeURIComponent(p.mpn_canonical)}?researchMpn=${encodeURIComponent(p.bomMpnDisplay)}#ebay-research`}>Research sales</Link></td>
                 <td>{p.description}</td>
                 <td className="text-xs text-muted">{p.part_family}{p.suspect ? <span className="pill pill-wait ml-1">test first</span> : null}</td>
                 <td className="num">{p.removal.minutes ?? ""}</td>
