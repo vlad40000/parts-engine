@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { EbaySoldPreview } from "@/src/components/ebay-sold-preview";
+import { validResearchMpn } from "@/src/lib/ebay-sold-preview";
 import { notFound } from "next/navigation";
 import { getDb, hasDatabase } from "@/src/db";
 import { mpnDetail } from "@/src/db/queries";
@@ -10,10 +12,10 @@ export const dynamic = "force-dynamic";
 
 const CANDIDATE_PILL: Record<HarvestStatus, string> = { harvest_candidate: "pill-go", test_first: "pill-wait", unavailable: "pill-mute" };
 
-export default async function MpnPage({ params, searchParams }: { params: Promise<{ mpn: string }>; searchParams: Promise<{ availability?: string }> }) {
+export default async function MpnPage({ params, searchParams }: { params: Promise<{ mpn: string }>; searchParams: Promise<{ availability?: string; researchMpn?: string }> }) {
   if (!hasDatabase()) return <NoDatabase />;
   const { mpn } = await params;
-  const { availability: selected } = await searchParams;
+  const { availability: selected, researchMpn } = await searchParams;
   const choice = selected?.trim().toUpperCase();
   const availability = choice === "ELIGIBLE" ? "eligible" : choice === "ALL" ? "all"
     : choice === "INCLUDE_UNCHECKED" ? "include_unchecked" : choice || "eligible";
@@ -64,6 +66,7 @@ export default async function MpnPage({ params, searchParams }: { params: Promis
         </section>
       ) : null}
 
+      <EbaySoldPreview key={validResearchMpn(researchMpn) ?? m.mpn_display} initialMpn={validResearchMpn(researchMpn) ?? m.mpn_display} liveEnabled={process.env.EBAY_PUBLIC_PREVIEW_ENABLED === "true"} />
       <div className="grid gap-5 lg:grid-cols-2">
         <section className="card p-4">
           <h2 className="mb-3 font-semibold">eBay market facts</h2>
