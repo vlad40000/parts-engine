@@ -2,9 +2,38 @@ import { z } from "zod";
 import { validResearchMpn } from "./ebay-sold-preview";
 import { canonicalizeMpn } from "./mpn";
 
-// Fixed destination only; never fetch this URL or construct authenticated requests.
+// Browser navigation only, deliberately initiated by the operator. Never fetch either URL.
 export const PRODUCT_RESEARCH_URL = "https://www.ebay.com/sh/research?marketplace=EBAY-US&tabName=SOLD";
 const dayMs = 86400000;
+const RESEARCH_TZ = "America/New_York";
+const easternDateFormat = new Intl.DateTimeFormat("en-US", {timeZone:RESEARCH_TZ,year:"numeric",month:"2-digit",day:"2-digit"});
+const easternHourFormat = new Intl.DateTimeFormat("en-US", {timeZone:RESEARCH_TZ,hour:"2-digit",hourCycle:"h23"});
+/** Reproduce the 03:00 Eastern wall-clock date anchors observed in the operator's
+ * Product Research URL. Derive each date independently so DST is respected.
+ * The observed parameter format is not a published API contract. */
+function researchDateAnchor(dayUtc: number): number {
+  const probe = dayUtc + 8 * 3600000;
+  const easternHour = Number(easternHourFormat.format(probe));
+  return probe + (3 - easternHour) * 3600000;
+}
+export function productResearchWindow(now = new Date()) {
+  if (!Number.isFinite(now.getTime())) throw new Error("Invalid research date.");
+  const parts = easternDateFormat.formatToParts(now);
+  const part = (kind: Intl.DateTimeFormatPartTypes) => Number(parts.find(p=>p.type===kind)?.value);
+  const end = Date.UTC(part("year"),part("month")-1,part("day"));
+  const start = end - 90 * dayMs;
+  return {windowStart:new Date(start).toISOString().slice(0,10),windowEnd:new Date(end).toISOString().slice(0,10),
+    startDate:researchDateAnchor(start),endDate:researchDateAnchor(end)};
+}
+export function productResearchSearchUrl(mpn:string, now = new Date()):string {
+  if (!validResearchMpn(mpn) || validResearchMpn(mpn)!==mpn) throw new Error("Invalid exact MPN.");
+  const {startDate,endDate} = productResearchWindow(now);
+  const params = new URLSearchParams({
+    marketplace:"EBAY-US",keywords:mpn,dayRange:"90",endDate:String(endDate),startDate:String(startDate),
+    conditionId:"3000",offset:"0",limit:"50",tabName:"SOLD",tz:RESEARCH_TZ
+  });
+  return "https://www.ebay.com/sh/research?" + params.toString();
+}
 const date = z.string().refine(s => {
   const d = new Date(s + "T00:00:00Z");
   return /^\d{4}-\d{2}-\d{2}$/.test(s) && !s.startsWith("0000") && Number.isFinite(d.getTime()) && d.toISOString().slice(0,10) === s;
