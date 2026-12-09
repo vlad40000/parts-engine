@@ -8,6 +8,7 @@ import { EbaySoldPreview } from "@/src/components/ebay-sold-preview";
 import { canonicalizeMpn } from "@/src/lib/mpn";
 import { ResearchSampleEntry } from "@/src/components/research-sample-entry";
 import { ProductResearchEntry } from "@/src/components/product-research-entry";
+import { BatchProductResearch } from "@/src/components/batch-product-research";
 import type { ProductObservation } from "@/src/lib/product-research";
 import { summarizeProductRows } from "@/src/lib/product-research-rows";
 import { beginResearchSession, emptyResearchSession, encodeResearchSession, finishResearchItem, makeObservation, readResearchSession, sampleStats, type ResearchSession, type SampleObservation } from "@/src/lib/machine-research-session";
@@ -26,6 +27,8 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
   const [sharedStatus,setSharedStatus]=useState<"loading"|"ready"|"error">("loading");
   const [sharedMessage,setSharedMessage]=useState("");
   const [saving,setSaving]=useState(false);
+  const [batch,setBatch]=useState<string[]|null>(null);
+  const [batchSize,setBatchSize]=useState(5);
   const savingRef=useRef(false);
   const busy=blocked||saving;
   const sharedByKey=new Map(shared.map(s=>[s.key,s]));
@@ -49,7 +52,7 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
     catch{setShared([]);setSharedStatus("error");setSharedMessage("Could not load shared research. Reopen or refresh; do not assume research is missing.");}
   }
   function toggle(){
-    if(savingRef.current)return;
+    if(savingRef.current||batch)return;
     if(!open)void refreshShared();
     if(!loaded){
       try {
@@ -111,7 +114,7 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
       {error && <p role="alert" className="mb-2 text-sm text-stop">{error}</p>}
       <p className="mb-2 text-xs text-muted">Product Research saves to shared database evidence before advancing. Queue position, earlier local history and fallback samples remain browser-local. Not authoritative market facts.</p>
       <div className="mb-2 text-xs"><span role="status">{sharedStatus==="loading"?"Loading shared research…":sharedStatus==="ready"?`${shared.length} exact-MPN shared observations available for this BOM.`:"Shared research unavailable; duplicate research may occur."} {sharedMessage}</span> <button type="button" className="btn" disabled={saving||sharedStatus==="loading"} onClick={()=>void refreshShared()}>Refresh shared research</button></div>
-      {shared.length>0&&<details className="mb-3 text-sm"><summary>Shared Product Research evidence ({shared.length})</summary><div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th>MPN</th><th>Window end</th><th>Origin machine</th><th>Query average (unverified)</th><th>Reviewed partial units</th><th>Reviewed weighted average</th></tr></thead><tbody>{shared.map(s=><tr key={s.key}><td>{s.mpn}</td><td>{s.windowEnd}</td><td>{s.originMachineNo}</td><td>{money(s.queryAverageCents===null?null:s.queryAverageCents/100)}</td><td>{s.reviewedUnits??"Unknown"}</td><td>{money(s.reviewedAverageCents===null?null:s.reviewedAverageCents/100)}</td></tr>)}</tbody></table></div></details>}
+      {shared.length>0&&<details className="mb-3 text-sm"><summary>Shared Product Research evidence ({shared.length})</summary><div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th>MPN</th><th>Window end</th><th>Origin machine</th><th>Query average (unverified)</th><th>Reviewed partial units</th><th>Reviewed weighted average</th></tr></thead><tbody>{shared.map(s=><tr key={s.key}><td>{s.mpn}{s.batchScreening&&<div className="text-xs text-muted">Batch partial screening{ s.windowBasis==="last90_calendar_estimate"?" · estimated dates":""}</div>}</td><td>{s.windowEnd}</td><td>{s.originMachineNo}</td><td>{money(s.queryAverageCents===null?null:s.queryAverageCents/100)}</td><td>{s.reviewedUnits??"Unknown"}</td><td>{money(s.reviewedAverageCents===null?null:s.reviewedAverageCents/100)}</td></tr>)}</tbody></table></div></details>}
       <button type="button" className="btn mb-2" disabled={!session.observations.length&&!session.productObservations.length} onClick={exportObservations}>Export {session.observations.length+session.productObservations.length} saved observation(s) (JSON)</button>
       {session.observations.length>0 && <details className="mb-3 text-sm"><summary className="cursor-pointer">Saved observation history ({session.observations.length})</summary>
         <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th>MPN</th><th>Recorded</th><th>Source</th><th>Observed</th><th>Known price</th><th>Average</th><th>Median</th></tr></thead><tbody>
@@ -120,7 +123,7 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
       {session.productObservations.length>0 && <details className="mb-3 text-sm"><summary className="cursor-pointer">Product Research query history — exact-MPN comparability unverified ({session.productObservations.length})</summary><div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th>MPN</th><th>Window</th><th>Recorded</th><th>Query units sold</th><th>Query avg item</th><th>Avg shipping</th><th>Sell-through</th><th>Free shipping</th><th>Sellers</th><th>Reviewed partial rows</th></tr></thead><tbody>{session.productObservations.map((o,i)=><tr key={i}><td>{o.mpn}</td><td>{o.windowStart} – {o.windowEnd}</td><td>{o.observedAt}</td><td>{o.sold90??"Unknown"}</td><td>{money(o.averageItemCents===null?null:o.averageItemCents/100)}</td><td>{money(o.averageShippingCents===null?null:o.averageShippingCents/100)}</td><td>{o.sellThroughBps===null?"Unknown":o.sellThroughBps/100+"%"}</td><td>{o.freeShippingBps===null?"Unknown":o.freeShippingBps/100+"%"}</td><td>{o.sellerCount??"Unknown"}</td><td>{o.rowReview?(()=>{const s=summarizeProductRows(o.rowReview.selected);return `${o.rowReview.selected.length}/${o.rowReview.copiedRowCount} rows · ${s.units} reported units · ${money(s.averageItemCents===null?null:s.averageItemCents/100)} avg`;})():"—"}</td></tr>)}</tbody></table></div></details>}
       {blocked && <p className="text-sm text-wait">Changes disabled. Refresh to reload the saved session.</p>}
       {invalidRun && <p role="alert" className="text-sm text-wait">The saved queue no longer matches the current BOM or includes a scrap-only family. Start a new queue to continue; saved observations are retained.</p>}
-      {!run ? <>
+      {batch ? <BatchProductResearch key={batch.join("|")} mpns={batch} machineScope={machineScope} onClose={()=>{setBatch(null);void refreshShared();}} onSaved={()=>{void refreshShared();}}/> : !run ? <>
         <div className="grid gap-3 text-sm sm:grid-cols-3">
           <label className="flex flex-col gap-1">Priority
             <select className="input" value={options.sort} onChange={e => update("sort", e.target.value as ResearchSort)}>
@@ -146,7 +149,7 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
           <div className="grid gap-2 sm:grid-cols-3">{PART_FAMILIES.map(f => <label key={f}><input type="checkbox" checked={options.families.includes(f)} onChange={e => update("families", e.target.checked ? [...options.families, f] : options.families.filter(x => x !== f))}/> {familyLabel(f)}</label>)}</div>
         </details>
         <p className="mb-2 text-sm">{plan.totalUnique} valid unique MPNs in scope · {plan.eligible} eligible · {plan.excluded} filtered out · {plan.invalidOrDuplicate} invalid or repeated rows · {plan.queue.length} in this batch. {plan.sharedDeferred} deferred because recent reviewed partial evidence is available.</p>
-        <button type="button" className="btn btn-primary" disabled={busy||sharedStatus==="loading"||!plan.queue.length} onClick={start}>Start SOLD research ({plan.queue.length})</button>
+        <div className="my-2 flex flex-wrap items-center gap-2"><label className="text-sm">MPNs per search <select className="input" value={batchSize} onChange={e=>setBatchSize(Number(e.target.value))}>{[2,3,4,5].map(n=><option key={n} value={n}>{n}</option>)}</select></label><button type="button" className="btn btn-primary" disabled={busy||sharedStatus!=="ready"||plan.queue.length<2} onClick={()=>setBatch(plan.queue.slice(0,batchSize).map(p=>p.mpn))}>Start Batch SOLD screening ({Math.min(batchSize,plan.queue.length)})</button><button type="button" className="btn" disabled={busy||sharedStatus==="loading"||!plan.queue.length} onClick={start}>Individual SOLD research ({plan.queue.length})</button></div>
         <p className="mt-2 text-xs text-muted">Unknown new price is not zero or proof of discontinuation. Current but incomplete sold facts are still eligible. Local-only observations do not exclude parts. Recent shared reviewed subsets are deferred from new acquisition batches using the existing research freshness setting; query-only, stale and force-research parts remain eligible. Include current/shared research overrides this deferral. No qualification changes. Price filters apply only to this queue.</p>
       </> : <>
         <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
@@ -180,7 +183,7 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
         </div>}
         {done === run.length && <p role="status" className="my-2 font-semibold">All items in this batch reviewed or skipped.</p>}
       </>}
-      <div className="mt-3 overflow-x-auto"><table className="w-full text-sm">
+      {!batch&&<div className="mt-3 overflow-x-auto"><table className="w-full text-sm">
         <thead><tr><th>#</th><th>MPN / part</th><th>Family</th><th>New price</th><th>Removal min</th><th>Stored sold 90d</th><th>Stored avg price</th><th>Shared / local research evidence</th><th>Status</th></tr></thead>
         <tbody>{(run ?? plan.queue).map((p, i) => p ? <tr key={canonicalizeMpn(p.mpn)}><td>{i + 1}</td>
           <td>{run ? <button type="button" className="text-accent underline" disabled={busy||invalidRun} onClick={() => move(i)} aria-current={i === index ? "true" : undefined}>{p.mpn}</button> : <span className="mono">{p.mpn}</span>}<div className="text-xs">{p.description}</div></td>
@@ -188,7 +191,7 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
           <td>{p.sold90 ?? "—"}</td><td>{money(p.averagePrice)}</td>
           <td>{sharedByKey.has(canonicalizeMpn(p.mpn))&&<div>Shared evidence: {sharedByKey.get(canonicalizeMpn(p.mpn))!.windowEnd} · {sharedByKey.get(canonicalizeMpn(p.mpn))!.reviewedUnits??"Unknown"} reviewed partial units</div>}{latestProduct.has(p.mpn)&&<div>Product Research query (unverified): {latestProduct.get(p.mpn)!.sold90??"Unknown"} units · {money(latestProduct.get(p.mpn)!.averageItemCents===null?null:latestProduct.get(p.mpn)!.averageItemCents!/100)} avg · {latestProduct.get(p.mpn)!.windowEnd}{latestProduct.get(p.mpn)!.rowReview&&<div>Reviewed subset: {summarizeProductRows(latestProduct.get(p.mpn)!.rowReview!.selected).units} reported units</div>}</div>}{latest.has(p.mpn)?<>{sampleStats(latest.get(p.mpn)!.pricesCents).observed} observed · {money(sampleStats(latest.get(p.mpn)!.pricesCents).average)} avg</>:"—"}</td>
           <td>{outcomes.get(p.mpn) ?? (needsSoldResearch(p) ? p.market === "current" ? "Incomplete" : p.market : "Current")}{p.state ? " · " + p.state : ""}{p.prefilter ? <div className="text-xs text-muted">{p.prefilter}</div> : null}</td>
-        </tr>:<tr key={session.queue[i]}><td>{i+1}</td><td colSpan={8}>{session.queue[i]} — no longer in current BOM</td></tr>)}</tbody></table></div>
+        </tr>:<tr key={session.queue[i]}><td>{i+1}</td><td colSpan={8}>{session.queue[i]} — no longer in current BOM</td></tr>)}</tbody></table></div>}
       <p className="mt-2 text-xs text-muted">Model BOM membership does not prove physical presence or serial applicability. Stored market facts may be stale or mixed-condition; this is research ordering, not a harvest decision.</p>
     </div>}
   </section>;
