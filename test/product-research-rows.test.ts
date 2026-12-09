@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {parseProductResearchRows,parseCopiedQueryFields,buildRowReview,summarizeProductRows} from "../src/lib/product-research-rows";
+import {parseProductResearchRows,parseCopiedQueryFields,parseResearchClipboard,buildRowReview,summarizeProductRows} from "../src/lib/product-research-rows";
 import {makeProductObservation} from "../src/lib/product-research";
 import {beginResearchSession,emptyResearchSession,finishResearchItem,readResearchSession,encodeResearchSession} from "../src/lib/machine-research-session";
 const row=(title:string,id:string,avg:string,units:number,sales:string)=>"| [image](https://i.ebayimg.com/image.JPG) | ["+title+"](https://www.ebay.com/itm/"+id+") | Edit | "+avg+" | Fixed price | $0.00 | 100% Free shipping | "+units+" | "+sales+" | – | Dec 6, 2026 |";
@@ -69,5 +69,16 @@ describe("observed native plain text",()=>{
   });
   it("rejects malformed and repeated indistinguishable plain rows",()=>{
     for(const bad of [plain.replace("32\n$379.89","32\n$999.99"),plain.replace(", preview full size image",""),plain.replace("Page 1",plainRow("Other thermostat 112233","$11.87",32,"$379.89")+"\nPage 1"),plain+"\nPage 2"])expect(()=>parseProductResearchRows(bad,"279816")).toThrow();
+  });
+});
+
+describe("atomic clipboard parsing",()=>{
+  it("returns the matching headline and rows together, or rejects the entire paste",()=>{
+    const result=parseResearchClipboard(plain,"279816");
+    expect(result.rows).toHaveLength(7);
+    expect(result.headline?.averageItem).toBe("$11.66");
+    expect(()=>parseResearchClipboard(plain.replace("$11.66","unavailable"),"279816")).toThrow();
+    expect(()=>parseResearchClipboard(plain,"W11543994")).toThrow();
+    expect(parseResearchClipboard(input,"279816").headline).toBeNull();
   });
 });

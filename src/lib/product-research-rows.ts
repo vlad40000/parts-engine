@@ -128,3 +128,10 @@ export function parseCopiedQueryFields(raw:string,mpn:string):CopiedQueryFields|
     averageItem:value("Avg sold price",/^\$\d[\d,]*\.\d{2}$/),averageShipping:value("Avg shipping",/^\$\d[\d,]*\.\d{2}$/),
     sellThrough:value("Sell-through",/^\d+(?:\.\d{1,2})?%$/),freeShipping:value("Free shipping",/^\d+(?:\.\d{1,2})?%$/),sellerCount:value("Total sellers",/^\d[\d,]*$/)};
 }
+
+/** A paste is one atomic parse result; no headline or row data survives a rejected paste. */
+export function parseResearchClipboard(raw:string,mpn:string){
+  const rows=parseProductResearchRows(raw,mpn);
+  const headline=parseCopiedQueryFields(raw,mpn);
+  return {rows,headline};
+}
