@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {parseProductResearchRows,buildRowReview,summarizeProductRows} from "../src/lib/product-research-rows";
+import {parseProductResearchRows,parseCopiedQueryFields,buildRowReview,summarizeProductRows} from "../src/lib/product-research-rows";
 import {makeProductObservation} from "../src/lib/product-research";
 import {beginResearchSession,emptyResearchSession,finishResearchItem,readResearchSession,encodeResearchSession} from "../src/lib/machine-research-session";
 const row=(title:string,id:string,avg:string,units:number,sales:string)=>"| [image](https://i.ebayimg.com/image.JPG) | ["+title+"](https://www.ebay.com/itm/"+id+") | Edit | "+avg+" | Fixed price | $0.00 | 100% Free shipping | "+units+" | "+sales+" | – | Dec 6, 2026 |";
@@ -35,5 +35,39 @@ describe("manually copied product research rows",()=>{
     expect(readResearchSession(encodeResearchSession(session)).productObservations[0].rowReview).toEqual(review);
     expect(()=>makeProductObservation("279816",fields,false,now,review)).toThrow();
     expect(()=>makeProductObservation("279816",fields,true,now,{...review,selected:[{...review.selected[0],lastSold:"2026-09-09"}]})).toThrow();
+  });
+});
+
+const plainRow=(title:string,avg:string,units:number,sales:string,shipping="$0.00",day="Dec 6, 2026")=>[title,", preview full size image",title,"Edit","",avg,"Fixed price",shipping,"100% Free shipping",String(units),sales,"–",day].join("\n");
+const plainHead=["Research products","Listing Site:Marketplace Selection","","ebay.com","279816","","Last 90 days","Research","Used","SoldActive","Sep 10, 2026 – Dec 9, 2026","Show sales trends","$11.66","Avg sold price","$4.68 – $15.00","Sold price range","$6.63","Avg shipping","86%","Free shipping","12.28%","Sell-through","7","Total sellers","","Listing","Actions","Avg sold price","Avg shipping","Total sold","Item sales","Bids","Date last sold"].join("\n");
+const plain=plainHead+"\n"+[
+  plainRow("Other thermostat 112233","$11.87",32,"$379.89"),
+  plainRow("OEM cutoff 279816","$10.03",4,"$40.10"),
+  plainRow("Other thermostat kit","$15.00",2,"$30.00"),
+  plainRow("Other thermostat 112233","$9.99",1,"$9.99","$4.99"),
+  plainRow("279816 OEM kit","$15.00",1,"$15.00","$5.80"),
+  plainRow("279816 cutoff","$4.68",1,"$4.68","$6.99"),
+  plainRow("Element and 279816 kit","$10.00",1,"$10.00","$8.75")
+].join("\n")+"\n\nPage 1\n\nResults per page\n\n50";
+describe("observed native plain text",()=>{
+  it("parses seven rows and reconciles totals without inventing IDs",()=>{
+    const rows=parseProductResearchRows(plain,"279816");
+    expect(rows).toHaveLength(7);
+    expect(rows.every(r=>r.listingId===null)).toBe(true);
+    expect(summarizeProductRows(rows)).toEqual({units:42,itemSalesCents:48966,averageItemCents:1166});
+    expect(summarizeProductRows(rows.filter(r=>r.exactTitleToken)).units).toBe(7);
+    const review=buildRowReview(rows,["paste:2","paste:5"]);
+    expect(review.selected.map(r=>[r.listingId,r.pasteRow])).toEqual([[null,2],[null,5]]);
+    const o=makeProductObservation("279816",fields,true,now,review);
+    expect(readResearchSession(encodeResearchSession(finishResearchItem(beginResearchSession(emptyResearchSession(),["279816"]),"reviewed",undefined,o))).productObservations[0].rowReview).toEqual(review);
+  });
+  it("fills only matching copied query metrics and leaves total units unknown",()=>{
+    expect(parseCopiedQueryFields(plain,"279816")).toEqual({windowStart:"2026-09-10",windowEnd:"2026-12-09",sold90:"",averageItem:"$11.66",averageShipping:"$6.63",sellThrough:"12.28%",freeShipping:"86%",sellerCount:"7"});
+    expect(()=>parseCopiedQueryFields(plain,"W11543994")).toThrow();
+    expect(()=>parseCopiedQueryFields(plain.replace("Used","New"),"279816")).toThrow();
+    expect(parseCopiedQueryFields(input,"279816")).toBeNull();
+  });
+  it("rejects malformed and repeated indistinguishable plain rows",()=>{
+    for(const bad of [plain.replace("32\n$379.89","32\n$999.99"),plain.replace(", preview full size image",""),plain.replace("Page 1",plainRow("Other thermostat 112233","$11.87",32,"$379.89")+"\nPage 1"),plain+"\nPage 2"])expect(()=>parseProductResearchRows(bad,"279816")).toThrow();
   });
 });
