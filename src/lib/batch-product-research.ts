@@ -42,6 +42,7 @@ function cleanTitle(title:string,mpn:string){
 const damaged=/\b(?:untested|un[\s-]*tested|not[\s-]+tested|as[\s-]*is|for[\s-]+parts|not[\s-]+working|non[\s-]*working|defective|damaged|broken|crack(?:ed|s)?|scratch(?:es|ed)?|dents?|chipp?ed|missing|repair(?:ed)?|condition unknown|read description)\b/i;
 const bundle=/\b(?:kit|bundle|set|lot|pack|pair|combo|with harness|w\/\s*harness|with motor|with board|with panel|with element|and harness|and motor|and board|and panel|and element)\b/i;
 function listingFamily(title:string):PartFamily{
+  if(/\b(?:wiring|mounting|main|ui|control|motor)\s+harness\b/i.test(title)&&! /\b(?:with|includes?|and)\s+.*harness\b/i.test(title)&&! /\b(?:board|motor|pump)\s+(?:with|and|w\/)\b/i.test(title))return "wiring";
   if(/\b(?:touch[\s-]*pad|user interface|display|keypad|control panel|panel[\s-]*ui)\b/i.test(title)&&!/\b(?:shell|housing|bare|fascia only)\b/i.test(title))return "ui_panel";
   if(/\b(?:shell|housing|fascia|console cover)\b/i.test(title)&&!/\b(?:motor|pump|valve)\b/i.test(title))return "door_panel";
   return classifyFamily(title);
@@ -78,16 +79,18 @@ export function parseBatchClipboard(raw:string,mpns:readonly string[],now=new Da
     const clean=target?cleanTitle(r.title,target):r.title;
     const expected=parts.find(p=>p.mpn===target);
     const actual=listingFamily(clean);
+    // BOM generic family may classify UI mounting harness as UI; explicit component noun wins.
+    const expectedFamily=expected?( /\bharness\b/i.test(expected.description)&&! /\b(?:with|includes?|and)\b/i.test(expected.description)?"wiring":expected.family):undefined;
     // Preserve identifiers that could be other OEM numbers; only explicit contextual
     // model strings and electrical specs are stripped. No alias or fitment inference.
     const alternateIds=[...new Set((clean.match(/[A-Z0-9][A-Z0-9._/-]{4,}/gi)??[]).filter(t=>/\d/.test(t)&&!matches.some(m=>t.toUpperCase()===m.toUpperCase())).map(t=>t.toUpperCase()))].sort();
     const badCondition=damaged.test(r.title);
     const multipleComponents=bundle.test(clean)||/\b(?:with|includes?)\s+(?:a\s+)?(?:control|pump|motor|harness|board|panel|element|thermostat|fuse)\b/i.test(clean);
-    const mismatch=Boolean(expected&&expected.family!=="other"&&actual!=="other"&&actual!==expected.family);
-    const ambiguousFamily=Boolean(expected&&(expected.family==="other"||actual==="other"));
+    const mismatch=Boolean(expectedFamily&&expectedFamily!=="other"&&actual!=="other"&&actual!==expectedFamily);
+    const ambiguousFamily=Boolean(expected&&(expectedFamily==="other"||actual==="other"));
     const blocked=duplicate||matches.length!==1||badCondition||mismatch;
-    const groupKey=!blocked&&!multipleComponents&&!ambiguousFamily&&alternateIds.length>0&&expected?JSON.stringify([target,expected.family,alternateIds]):null;
-    const reason=duplicate?"Possible duplicate — excluded without listing IDs":matches.length===0?"No exact requested MPN — excluded":matches.length>1?"Multiple requested MPNs — excluded":badCondition?"Damaged, untested or non-comparable condition — excluded":mismatch?"Listing family "+actual+" differs from BOM "+expected!.family+" — excluded":multipleComponents?"Kit, bundle or additional component — review individually":ambiguousFamily?"Unclear part family — review individually":alternateIds.length>0?"Additional identifiers — confirm exact comparable part":null;
+    const groupKey=!blocked&&!multipleComponents&&!ambiguousFamily&&alternateIds.length>0&&expected?JSON.stringify([target,expectedFamily,alternateIds]):null;
+    const reason=duplicate?"Possible duplicate — excluded without listing IDs":matches.length===0?"No exact requested MPN — excluded":matches.length>1?"Multiple requested MPNs — excluded":badCondition?"Damaged, untested or non-comparable condition — excluded":mismatch?"Listing family "+actual+" differs from BOM "+expectedFamily+" — excluded":multipleComponents?"Kit, bundle or additional component — review individually":ambiguousFamily?"Unclear part family — review individually":alternateIds.length>0?"Additional identifiers — confirm exact comparable part":null;
     return {...r,matches,blocked,reason,recommended:!blocked&&reason===null,exactTitleToken:matches.length===1,alternateIds,groupKey};
   });
   const context=lines.slice(at,header), ranges=context.filter(s=>dateRange.test(s));

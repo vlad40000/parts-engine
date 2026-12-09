@@ -97,7 +97,7 @@ describe("BOM-aware screening and grouped review",()=>{
     {mpn:targets[1],description:"Electronic Control Board",family:"control_board"},
     {mpn:targets[2],description:"Washer Drive Motor",family:"motor"},
     {mpn:targets[3],description:"Washer Control Panel Touch Pad",family:"ui_panel"},
-    {mpn:targets[4],description:"Ui Mounting Harness",family:"wiring"}
+    {mpn:targets[4],description:"Ui Mounting Harness",family:"ui_panel"}
   ];
   const sample=[
     row("OEM Maytag washer drive motor W11026785 for MVW6230HW3","$30.00",4,"$120.00"),
@@ -111,11 +111,12 @@ describe("BOM-aware screening and grouped review",()=>{
     row("Washer drive motor W11026785 120V 1625RPM","$40.00",1,"$40.00"),
     row("W11543994 control board with harness","$70.00",1,"$70.00"),
     row("Maytag W11793906 control panel","$163.78",1,"$163.78"),
+    row("UI mounting harness W11596129","$20.00",1,"$20.00"),
   ];
   it("ignores contextual model numbers, specs and marketing, groups alternate OEM numbers, excludes damaged and wrong-family evidence",()=>{
     const p=parseBatchClipboard(head.replace(mpns.join(" OR "),targets.join(" OR "))+"\n"+sample.join("\n"),targets,now,parts);
-    expect(p.rows.map(r=>r.recommended)).toEqual([true,true,false,false,false,false,false,false,true,false,true]);
-    expect(p.rows.map(r=>r.blocked)).toEqual([false,false,false,false,true,true,true,true,false,false,false]);
+    expect(p.rows.map(r=>r.recommended)).toEqual([true,true,false,false,false,false,false,false,true,false,true,true]);
+    expect(p.rows.map(r=>r.blocked)).toEqual([false,false,false,false,true,true,true,true,false,false,false,false]);
     const groups=batchReviewGroups(p.rows);
     expect(groups).toHaveLength(1);
     expect(groups[0]).toMatchObject({mpn:"W11026785",identifiers:["W10677723"],rowKeys:["paste:3","paste:4"]});

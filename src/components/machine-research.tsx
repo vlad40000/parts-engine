@@ -34,12 +34,13 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
   const savingRef=useRef(false);
   const busy=blocked||saving;
   const sharedByKey=new Map(shared.map(s=>[s.key,s]));
-  const canReuse=(p:ResearchPart)=>!p.forceResearch&&reusableSharedEvidence(sharedByKey.get(canonicalizeMpn(p.mpn)),sharedMaxAgeDays);
+  const canReuseBatch=(p:ResearchPart)=>!p.forceResearch&&reusableSharedEvidence(sharedByKey.get(canonicalizeMpn(p.mpn)),sharedMaxAgeDays);
+  const canReuse=(p:ResearchPart)=>!sharedByKey.get(canonicalizeMpn(p.mpn))?.batchScreening&&canReuseBatch(p);
   const key="parts-engine:machine-sold:v1:"+machineScope;
   const byMpn=new Map(parts.map(p=>[p.mpn.trim(),{...p,mpn:p.mpn.trim()}]));
   const prepared=parts.map(p=>({...p,sharedResearchReusable:canReuse(p)}));
   const plan=buildMachineResearchQueue(prepared,options);
-  const batchPlan=buildMachineResearchQueue(prepared.filter(p=>!attempted.includes(canonicalizeMpn(p.mpn))),options);
+  const batchPlan=buildMachineResearchQueue(parts.filter(p=>!attempted.includes(canonicalizeMpn(p.mpn))).map(p=>({...p,sharedResearchReusable:canReuseBatch(p)})),options);
   const batchCandidates=batchPlan.queue.slice(0,batchSize).map(p=>p.mpn);
   const latestProduct=new Map(session.productObservations.map(o=>[o.mpn,o]));
   const run=session.queue.length ? session.queue.map(mpn=>byMpn.get(mpn)??null) : null;
@@ -153,10 +154,10 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
           <div className="my-2 flex gap-2"><button type="button" className="btn" onClick={() => update("families", PART_FAMILIES)}>Select all</button><button type="button" className="btn" onClick={() => update("families", [])}>Clear</button></div>
           <div className="grid gap-2 sm:grid-cols-3">{PART_FAMILIES.map(f => <label key={f}><input type="checkbox" checked={options.families.includes(f)} onChange={e => update("families", e.target.checked ? [...options.families, f] : options.families.filter(x => x !== f))}/> {familyLabel(f)}</label>)}</div>
         </details>
-        <p className="mb-2 text-sm">{plan.totalUnique} valid unique MPNs in scope · {plan.eligible} eligible · {plan.excluded} filtered out · {plan.invalidOrDuplicate} invalid or repeated rows · {plan.queue.length} in this batch. {plan.sharedDeferred} deferred because recent reviewed partial evidence is available.</p>
+        <p className="mb-2 text-sm">{plan.totalUnique} valid unique MPNs in scope · {plan.eligible} eligible · {plan.excluded} filtered out · {plan.invalidOrDuplicate} invalid or repeated rows · {plan.queue.length} in this batch. {plan.sharedDeferred} individual searches deferred; {batchPlan.sharedDeferred} batch candidates deferred because recent reviewed evidence is available.</p>
         <div className="my-2 flex flex-wrap items-center gap-2"><label className="text-sm">MPNs per search <select className="input" value={batchSize} onChange={e=>setBatchSize(Number(e.target.value))}>{[2,3,4,5].map(n=><option key={n} value={n}>{n}</option>)}</select></label><button type="button" className="btn btn-primary" disabled={busy||sharedStatus!=="ready"||batchCandidates.length<2} onClick={()=>setBatch(batchCandidates)}>Start Batch SOLD screening ({batchCandidates.length})</button><button type="button" className="btn" disabled={busy||sharedStatus==="loading"||!plan.queue.length} onClick={start}>Individual SOLD research ({plan.queue.length})</button></div>
         {batchNotice&&<p className="text-xs text-wait">{batchNotice}</p>}<p className="text-xs text-muted">{attempted.length} MPNs already screened or passed over in this open workspace; unresolved parts remain eligible for individual research. {batchCandidates.length===1?"One remaining batch candidate: use individual research.":""} <button className="btn" type="button" disabled={!attempted.length||busy} onClick={()=>setAttempted([])}>Reset batch progress</button></p>
-        <p className="mt-2 text-xs text-muted">Unknown new price is not zero or proof of discontinuation. Current but incomplete sold facts are still eligible. Local-only observations do not exclude parts. Recent shared reviewed subsets are deferred from new acquisition batches using the existing research freshness setting; query-only, stale and force-research parts remain eligible. Include current/shared research overrides this deferral. No qualification changes. Price filters apply only to this queue.</p>
+        <p className="mt-2 text-xs text-muted">Unknown new price is not zero or proof of discontinuation. Current but incomplete sold facts are still eligible. Local-only observations do not exclude parts. Recent shared reviewed subsets can defer repeat batch screening. Batch-only observations do not defer individual research. Recent individual reviewed evidence uses the existing research freshness setting; query-only, stale and force-research parts remain eligible. Include current/shared research overrides this deferral. No qualification changes. Price filters apply only to this queue.</p>
       </> : <>
         <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
           <strong>{done} / {run.length} reviewed or skipped</strong>
