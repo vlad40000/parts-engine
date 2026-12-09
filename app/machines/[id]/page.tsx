@@ -133,12 +133,12 @@ export default async function MachinePage({ params }: { params: Promise<{ id: st
       ) : null}
       {m.identityStatus !== "ok" ? <div className="card mb-5 p-3 text-sm text-wait">Model is unreadable. Read the nameplate and update this machine on Intake before it can be matched.</div> : null}
       {diagrams !== undefined && <ModelDiagramPanel machineNo={m.machineNo} entry={diagrams} />}
-      {bom?.status === "found" && parts.length > 0 && <MachineResearch key={JSON.stringify([m.machineNo,m.brandKey,m.modelKey])} machineScope={JSON.stringify([m.machineNo,m.brandKey,m.modelKey])} parts={parts.map(p => ({
+      {bom?.status === "found" && parts.length > 0 && <MachineResearch key={JSON.stringify([m.machineNo,m.brandKey,m.modelKey])} machineScope={JSON.stringify([m.machineNo,m.brandKey,m.modelKey])} sharedMaxAgeDays={d.settings.marketStaleDays} parts={parts.map(p => ({
         mpn: p.bomMpnDisplay, description: p.description, family: p.part_family,
         newPrice: p.new_price_min == null ? null : Number(p.new_price_min),
         removalMinutes: p.removal.minutes, market: p.market, sold90: p.sold_90,
         averagePrice: p.avg_price == null ? null : Number(p.avg_price), researchedAt: p.researched_at,
-        prefilter: p.prefilter, state: p.state
+        prefilter: p.prefilter, state: p.state, forceResearch:p.force_research
       }))} />}
       <div className="card overflow-x-auto">
         <table className="w-full text-sm">

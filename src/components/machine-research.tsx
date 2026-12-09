@@ -1,5 +1,7 @@
 "use client";
 import { useRef, useState } from "react";
+import { loadSharedProductResearchAction, saveSharedProductResearchAction } from "@/app/shared-product-research-actions";
+import { reusableSharedEvidence, type SharedProductResearch } from "@/src/lib/shared-product-research";
 import { PART_FAMILIES } from "@/src/lib/part-family";
 import { buildMachineResearchQueue, DEFAULT_RESEARCH_OPTIONS, needsSoldResearch, type ResearchOptions, type ResearchPart, type ResearchSort } from "@/src/lib/machine-research";
 import { EbaySoldPreview } from "@/src/components/ebay-sold-preview";
@@ -12,7 +14,7 @@ import { beginResearchSession, emptyResearchSession, encodeResearchSession, fini
 
 const money = (n: number | null) => n == null ? "Unknown" : "$" + n.toFixed(2);
 const familyLabel = (s: string) => s.replaceAll("_", " ");
-export function MachineResearch({ parts, machineScope }: { parts: ResearchPart[]; machineScope: string }) {
+export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { parts: ResearchPart[]; machineScope: string; sharedMaxAgeDays:number }) {
   const [open, setOpen] = useState(false);
   const [options, setOptions] = useState<ResearchOptions>(DEFAULT_RESEARCH_OPTIONS);
   const [session,setSession]=useState<ResearchSession>(emptyResearchSession);
@@ -20,9 +22,17 @@ export function MachineResearch({ parts, machineScope }: { parts: ResearchPart[]
   const [blocked,setBlocked]=useState(false);
   const [error,setError]=useState("");
   const previous=useRef<string|null>(null);
+  const [shared,setShared]=useState<SharedProductResearch[]>([]);
+  const [sharedStatus,setSharedStatus]=useState<"loading"|"ready"|"error">("loading");
+  const [sharedMessage,setSharedMessage]=useState("");
+  const [saving,setSaving]=useState(false);
+  const savingRef=useRef(false);
+  const busy=blocked||saving;
+  const sharedByKey=new Map(shared.map(s=>[s.key,s]));
+  const canReuse=(p:ResearchPart)=>!p.forceResearch&&reusableSharedEvidence(sharedByKey.get(canonicalizeMpn(p.mpn)),sharedMaxAgeDays);
   const key="parts-engine:machine-sold:v1:"+machineScope;
   const byMpn=new Map(parts.map(p=>[p.mpn.trim(),{...p,mpn:p.mpn.trim()}]));
-  const plan=buildMachineResearchQueue(parts,options);
+  const plan=buildMachineResearchQueue(parts.map(p=>({...p,sharedResearchReusable:canReuse(p)})),options);
   const latestProduct=new Map(session.productObservations.map(o=>[o.mpn,o]));
   const run=session.queue.length ? session.queue.map(mpn=>byMpn.get(mpn)??null) : null;
   const invalidRun=Boolean(run?.some(p=>p===null||p.family==="compressor"));
@@ -33,7 +43,14 @@ export function MachineResearch({ parts, machineScope }: { parts: ResearchPart[]
   const latest=new Map(session.observations.map(o=>[o.mpn,o]));
   const update = <K extends keyof ResearchOptions,>(key: K, value: ResearchOptions[K]) =>
     setOptions(old => ({ ...old, [key]: value }));
+  async function refreshShared(){
+    setSharedStatus("loading");setSharedMessage("");
+    try{const r=await loadSharedProductResearchAction(JSON.parse(machineScope));if(r.ok){setShared(r.rows);setSharedStatus("ready");}else{setShared([]);setSharedStatus("error");setSharedMessage(r.message);}}
+    catch{setShared([]);setSharedStatus("error");setSharedMessage("Could not load shared research. Reopen or refresh; do not assume research is missing.");}
+  }
   function toggle(){
+    if(savingRef.current)return;
+    if(!open)void refreshShared();
     if(!loaded){
       try {
         const raw=window.localStorage.getItem(key);
@@ -54,14 +71,29 @@ export function MachineResearch({ parts, machineScope }: { parts: ResearchPart[]
       previous.current=raw;setSession(next);setError("");return true;
     }catch(e){setError(e instanceof Error?e.message:"Research could not be saved.");return false;}
   }
-  function start(){try{persist(beginResearchSession(session,plan.queue.map(p=>p.mpn)));}catch(e){setError(e instanceof Error?e.message:"Could not start queue.");}}
-  function move(i:number){persist({...session,index:i});}
+  function start(){if(savingRef.current||sharedStatus==="loading")return;try{persist(beginResearchSession(session,plan.queue.map(p=>p.mpn)));}catch(e){setError(e instanceof Error?e.message:"Could not start queue.");}}
+  function move(i:number){if(savingRef.current)return;persist({...session,index:i});}
   function finish(outcome:"reviewed"|"skipped",observation?:SampleObservation, productObservation?:ProductObservation):boolean{
-    if(!selected||invalidRun)return false;
+    if(!selected||invalidRun||savingRef.current)return false;
     try{return persist(finishResearchItem(session,outcome,observation,productObservation));}
     catch(e){setError(e instanceof Error?e.message:"Could not record research.");return false;}
   }
+  async function saveProduct(o:ProductObservation,advance=true):Promise<boolean>{
+    if(!selected||invalidRun||blocked||savingRef.current||o.mpn!==selected.mpn)return false;
+    savingRef.current=true;setSaving(true);setError("");setSharedMessage("");
+    try{
+      const next=advance?finishResearchItem(session,"reviewed",undefined,o):session;
+      const result=await saveSharedProductResearchAction(JSON.parse(machineScope),o);
+      if(!result.ok){setError(result.message);return false;}
+      setShared(old=>{const prior=old.find(x=>x.key===result.row.key);return prior&&(prior.windowEnd>result.row.windowEnd||(prior.windowEnd===result.row.windowEnd&&prior.observedAt>result.row.observedAt))?old:[...old.filter(x=>x.key!==result.row.key),result.row];});
+      setSharedMessage("Shared evidence saved permanently.");
+      if(advance&&!persist(next)){setSharedMessage("Shared evidence saved permanently, but local queue advance failed. Retry or refresh; identical shared saves are deduplicated.");return false;}
+      return true;
+    }catch{setError("Shared save or queue update could not be confirmed. Retry; identical shared evidence is deduplicated.");return false;}
+    finally{savingRef.current=false;setSaving(false);}
+  }
   function reset(){
+    if(savingRef.current)return;
     if(!window.confirm("Start a new queue? Saved observations will be retained; current queue review markers will be cleared."))return;
     persist(beginResearchSession(session,[]));
   }
@@ -77,7 +109,9 @@ export function MachineResearch({ parts, machineScope }: { parts: ResearchPart[]
     </div>
     {open && <div className="mt-4">
       {error && <p role="alert" className="mb-2 text-sm text-stop">{error}</p>}
-      <p className="mb-2 text-xs text-muted">Saved on this browser and machine only. Not synced, not authoritative market facts. Clearing browser data removes saved research; export a backup.</p>
+      <p className="mb-2 text-xs text-muted">Product Research saves to shared database evidence before advancing. Queue position, earlier local history and fallback samples remain browser-local. Not authoritative market facts.</p>
+      <div className="mb-2 text-xs"><span role="status">{sharedStatus==="loading"?"Loading shared research…":sharedStatus==="ready"?`${shared.length} exact-MPN shared observations available for this BOM.`:"Shared research unavailable; duplicate research may occur."} {sharedMessage}</span> <button type="button" className="btn" disabled={saving||sharedStatus==="loading"} onClick={()=>void refreshShared()}>Refresh shared research</button></div>
+      {shared.length>0&&<details className="mb-3 text-sm"><summary>Shared Product Research evidence ({shared.length})</summary><div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th>MPN</th><th>Window end</th><th>Origin machine</th><th>Query average (unverified)</th><th>Reviewed partial units</th><th>Reviewed weighted average</th></tr></thead><tbody>{shared.map(s=><tr key={s.key}><td>{s.mpn}</td><td>{s.windowEnd}</td><td>{s.originMachineNo}</td><td>{money(s.queryAverageCents===null?null:s.queryAverageCents/100)}</td><td>{s.reviewedUnits??"Unknown"}</td><td>{money(s.reviewedAverageCents===null?null:s.reviewedAverageCents/100)}</td></tr>)}</tbody></table></div></details>}
       <button type="button" className="btn mb-2" disabled={!session.observations.length&&!session.productObservations.length} onClick={exportObservations}>Export {session.observations.length+session.productObservations.length} saved observation(s) (JSON)</button>
       {session.observations.length>0 && <details className="mb-3 text-sm"><summary className="cursor-pointer">Saved observation history ({session.observations.length})</summary>
         <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th>MPN</th><th>Recorded</th><th>Source</th><th>Observed</th><th>Known price</th><th>Average</th><th>Median</th></tr></thead><tbody>
@@ -103,6 +137,7 @@ export function MachineResearch({ parts, machineScope }: { parts: ResearchPart[]
         <div className="my-3 flex flex-wrap gap-4 text-sm">
           <label><input type="checkbox" checked={options.includeUnknown} onChange={e => update("includeUnknown", e.target.checked)}/> Include unknown new prices</label>
           <label><input type="checkbox" checked={options.includeCurrent} onChange={e => update("includeCurrent", e.target.checked)}/> Include current research</label>
+          <label><input type="checkbox" checked={Boolean(options.includeSharedReviewed)} onChange={e=>update("includeSharedReviewed",e.target.checked)}/> Include recently reviewed shared evidence</label>
           <label><input type="checkbox" checked={options.includePrefiltered} onChange={e => update("includePrefiltered", e.target.checked)}/> Include normally skipped families (not compressors)</label>
           <label><input type="checkbox" checked={options.includeUnavailable} onChange={e => update("includeUnavailable", e.target.checked)}/> Include parts with machine state</label>
         </div>
@@ -110,46 +145,48 @@ export function MachineResearch({ parts, machineScope }: { parts: ResearchPart[]
           <div className="my-2 flex gap-2"><button type="button" className="btn" onClick={() => update("families", PART_FAMILIES)}>Select all</button><button type="button" className="btn" onClick={() => update("families", [])}>Clear</button></div>
           <div className="grid gap-2 sm:grid-cols-3">{PART_FAMILIES.map(f => <label key={f}><input type="checkbox" checked={options.families.includes(f)} onChange={e => update("families", e.target.checked ? [...options.families, f] : options.families.filter(x => x !== f))}/> {familyLabel(f)}</label>)}</div>
         </details>
-        <p className="mb-2 text-sm">{plan.totalUnique} valid unique MPNs in scope · {plan.eligible} eligible · {plan.excluded} filtered out · {plan.invalidOrDuplicate} invalid or repeated rows · {plan.queue.length} in this batch.</p>
-        <button type="button" className="btn btn-primary" disabled={blocked||!plan.queue.length} onClick={start}>Start SOLD research ({plan.queue.length})</button>
-        <p className="mt-2 text-xs text-muted">Unknown new price is not zero or proof of discontinuation. Current but incomplete sold facts are still eligible. Local observations are displayed but do not exclude parts from a new batch. Only existing market-fact eligibility controls the queue. Price filters apply only to this queue.</p>
+        <p className="mb-2 text-sm">{plan.totalUnique} valid unique MPNs in scope · {plan.eligible} eligible · {plan.excluded} filtered out · {plan.invalidOrDuplicate} invalid or repeated rows · {plan.queue.length} in this batch. {plan.sharedDeferred} deferred because recent reviewed partial evidence is available.</p>
+        <button type="button" className="btn btn-primary" disabled={busy||sharedStatus==="loading"||!plan.queue.length} onClick={start}>Start SOLD research ({plan.queue.length})</button>
+        <p className="mt-2 text-xs text-muted">Unknown new price is not zero or proof of discontinuation. Current but incomplete sold facts are still eligible. Local-only observations do not exclude parts. Recent shared reviewed subsets are deferred from new acquisition batches using the existing research freshness setting; query-only, stale and force-research parts remain eligible. Include current/shared research overrides this deferral. No qualification changes. Price filters apply only to this queue.</p>
       </> : <>
         <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
           <strong>{done} / {run.length} reviewed or skipped</strong>
-          <button type="button" className="btn" disabled={blocked} onClick={reset}>Change queue / start over</button>
+          <button type="button" className="btn" disabled={busy} onClick={reset}>Change queue / start over</button>
         </div>
         <p className="mb-2 text-xs text-muted">Progress is saved after every successful action in this browser. Reviewed means operator-reviewed, not verified sales or saved market facts. No automatic search, login or bulk extraction.</p>
         {selected && <div className="mb-4">
           <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-            <button type="button" className="btn" disabled={blocked||index === 0} onClick={() => move(index-1)}>Previous</button>
+            <button type="button" className="btn" disabled={busy||index === 0} onClick={() => move(index-1)}>Previous</button>
             <strong>{index + 1} / {run.length} · {selected.mpn} · {selected.description}</strong>
-            <button type="button" className="btn" disabled={blocked||index + 1 >= run.length} onClick={() => move(index+1)}>Next</button>
+            <button type="button" className="btn" disabled={busy||index + 1 >= run.length} onClick={() => move(index+1)}>Next</button>
           </div>
-          <ProductResearchEntry key={selected.mpn} mpn={selected.mpn} disabled={blocked} onSave={o=>finish("reviewed",undefined,o)}/>
+          {sharedByKey.has(canonicalizeMpn(selected.mpn))&&<div className="card mb-2 p-2 text-sm">Shared evidence exists for this exact MPN, through {sharedByKey.get(canonicalizeMpn(selected.mpn))!.windowEnd}. Reviewed partial units: {sharedByKey.get(canonicalizeMpn(selected.mpn))!.reviewedUnits??"Unknown"}. Not verified full demand. {canReuse(selected)&&<button type="button" className="btn" disabled={busy} onClick={()=>finish("reviewed")}>Reuse shared evidence &amp; next</button>}</div>}
+          {latestProduct.has(selected.mpn)&&<button type="button" className="btn mb-2" disabled={busy} onClick={()=>void saveProduct(latestProduct.get(selected.mpn)!,false)}>Share previous local observation</button>}
+          <ProductResearchEntry key={selected.mpn} mpn={selected.mpn} disabled={busy} onSave={o=>saveProduct(o)}/>
           <details className="mb-3"><summary className="cursor-pointer text-sm">Fallback: partial listing samples (not Product Research)</summary>
-          <EbaySoldPreview key={selected.mpn} initialMpn={selected.mpn} liveEnabled={false} lockMpn onSaveSample={blocked?undefined:result=>{
+          <EbaySoldPreview key={selected.mpn} initialMpn={selected.mpn} liveEnabled={false} lockMpn onSaveSample={busy?undefined:result=>{
             if(result.mpn!==selected.mpn||result.source!=="uploaded_page")return false;
             try{return finish("reviewed",makeObservation(selected.mpn,result.listings.map(l=>l.price!=null&&l.price>0?Math.round(l.price*100):null),result.listings.length===0,"logged_out_html_sample"));}
             catch(e){setError(e instanceof Error?e.message:"Could not save preview.");return false;}
           }} />
-          <ResearchSampleEntry key={selected.mpn} mpn={selected.mpn} disabled={blocked} onSave={o=>finish("reviewed",o)}/>
+          <ResearchSampleEntry key={selected.mpn} mpn={selected.mpn} disabled={busy} onSave={o=>finish("reviewed",o)}/>
           </details>
           {latest.get(selected.mpn) && <p className="mb-2 text-xs text-muted">Latest saved sample: {latest.get(selected.mpn)!.observedAt} · {latest.get(selected.mpn)!.source.replaceAll("_"," ")} · {sampleStats(latest.get(selected.mpn)!.pricesCents).observed} observed · {money(sampleStats(latest.get(selected.mpn)!.pricesCents).average)} avg visible item price</p>}
           <div className="flex flex-wrap gap-2">
             <a className="btn" href={`/mpns/${encodeURIComponent(canonicalizeMpn(selected.mpn))}`} target="_blank" rel="noopener noreferrer">Open MPN facts ↗</a>
-            <button type="button" className="btn btn-primary" disabled={blocked} onClick={() => finish("reviewed")}>Mark reviewed without sample &amp; next</button>
-            <button type="button" className="btn" disabled={blocked} onClick={() => finish("skipped")}>Skip &amp; next</button>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => finish("reviewed")}>Mark reviewed without sample &amp; next</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => finish("skipped")}>Skip &amp; next</button>
           </div>
         </div>}
         {done === run.length && <p role="status" className="my-2 font-semibold">All items in this batch reviewed or skipped.</p>}
       </>}
       <div className="mt-3 overflow-x-auto"><table className="w-full text-sm">
-        <thead><tr><th>#</th><th>MPN / part</th><th>Family</th><th>New price</th><th>Removal min</th><th>Stored sold 90d</th><th>Stored avg price</th><th>Local Product Research / sample</th><th>Status</th></tr></thead>
+        <thead><tr><th>#</th><th>MPN / part</th><th>Family</th><th>New price</th><th>Removal min</th><th>Stored sold 90d</th><th>Stored avg price</th><th>Shared / local research evidence</th><th>Status</th></tr></thead>
         <tbody>{(run ?? plan.queue).map((p, i) => p ? <tr key={canonicalizeMpn(p.mpn)}><td>{i + 1}</td>
-          <td>{run ? <button type="button" className="text-accent underline" disabled={blocked||invalidRun} onClick={() => move(i)} aria-current={i === index ? "true" : undefined}>{p.mpn}</button> : <span className="mono">{p.mpn}</span>}<div className="text-xs">{p.description}</div></td>
+          <td>{run ? <button type="button" className="text-accent underline" disabled={busy||invalidRun} onClick={() => move(i)} aria-current={i === index ? "true" : undefined}>{p.mpn}</button> : <span className="mono">{p.mpn}</span>}<div className="text-xs">{p.description}</div></td>
           <td>{familyLabel(p.family)}</td><td>{money(p.newPrice)}</td><td>{p.removalMinutes ?? "—"}</td>
           <td>{p.sold90 ?? "—"}</td><td>{money(p.averagePrice)}</td>
-          <td>{latestProduct.has(p.mpn)&&<div>Product Research query (unverified): {latestProduct.get(p.mpn)!.sold90??"Unknown"} units · {money(latestProduct.get(p.mpn)!.averageItemCents===null?null:latestProduct.get(p.mpn)!.averageItemCents!/100)} avg · {latestProduct.get(p.mpn)!.windowEnd}{latestProduct.get(p.mpn)!.rowReview&&<div>Reviewed subset: {summarizeProductRows(latestProduct.get(p.mpn)!.rowReview!.selected).units} reported units</div>}</div>}{latest.has(p.mpn)?<>{sampleStats(latest.get(p.mpn)!.pricesCents).observed} observed · {money(sampleStats(latest.get(p.mpn)!.pricesCents).average)} avg</>:"—"}</td>
+          <td>{sharedByKey.has(canonicalizeMpn(p.mpn))&&<div>Shared evidence: {sharedByKey.get(canonicalizeMpn(p.mpn))!.windowEnd} · {sharedByKey.get(canonicalizeMpn(p.mpn))!.reviewedUnits??"Unknown"} reviewed partial units</div>}{latestProduct.has(p.mpn)&&<div>Product Research query (unverified): {latestProduct.get(p.mpn)!.sold90??"Unknown"} units · {money(latestProduct.get(p.mpn)!.averageItemCents===null?null:latestProduct.get(p.mpn)!.averageItemCents!/100)} avg · {latestProduct.get(p.mpn)!.windowEnd}{latestProduct.get(p.mpn)!.rowReview&&<div>Reviewed subset: {summarizeProductRows(latestProduct.get(p.mpn)!.rowReview!.selected).units} reported units</div>}</div>}{latest.has(p.mpn)?<>{sampleStats(latest.get(p.mpn)!.pricesCents).observed} observed · {money(sampleStats(latest.get(p.mpn)!.pricesCents).average)} avg</>:"—"}</td>
           <td>{outcomes.get(p.mpn) ?? (needsSoldResearch(p) ? p.market === "current" ? "Incomplete" : p.market : "Current")}{p.state ? " · " + p.state : ""}{p.prefilter ? <div className="text-xs text-muted">{p.prefilter}</div> : null}</td>
         </tr>:<tr key={session.queue[i]}><td>{i+1}</td><td colSpan={8}>{session.queue[i]} — no longer in current BOM</td></tr>)}</tbody></table></div>
       <p className="mt-2 text-xs text-muted">Model BOM membership does not prove physical presence or serial applicability. Stored market facts may be stale or mixed-condition; this is research ordering, not a harvest decision.</p>

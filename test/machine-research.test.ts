@@ -41,3 +41,12 @@ describe("machine SOLD research queue", () => {
     expect(queue(p,{families:[]})).toEqual([]);
   });
 });
+
+it("defers fresh reviewed shared evidence without changing market facts or force research",()=>{
+  const p=[part("A1",{sharedResearchReusable:true}),part("B2",{sharedResearchReusable:true,forceResearch:true}),part("C3")];
+  const plan=buildMachineResearchQueue(p,DEFAULT_RESEARCH_OPTIONS);
+  expect(plan.sharedDeferred).toBe(1);expect(plan.queue.map(p=>p.mpn)).toEqual(["B2","C3"]);
+  expect(queue(p,{includeSharedReviewed:true})).toEqual(["A1","B2","C3"]);
+  expect(needsSoldResearch(p[0])).toBe(true);
+  expect(queue([part("D4",{family:"compressor",sharedResearchReusable:true})],{includeSharedReviewed:true})).toEqual([]);
+});

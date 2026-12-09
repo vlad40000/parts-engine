@@ -8,17 +8,19 @@ export type ResearchPart = {
   market: "missing" | "current" | "stale"; sold90: number | null;
   averagePrice: number | null; researchedAt: string | null;
   prefilter: string | null; state: string | null;
+  forceResearch?: boolean; sharedResearchReusable?: boolean;
 };
 export type ResearchSort = "smart" | "price" | "family" | "labor";
 export type ResearchOptions = {
   sort: ResearchSort; minimumPrice: number; includeUnknown: boolean;
+  includeSharedReviewed?: boolean;
   includeCurrent: boolean; includePrefiltered: boolean; includeUnavailable: boolean;
   families: readonly PartFamily[]; limit: number | null;
 };
 
 export const DEFAULT_RESEARCH_OPTIONS: ResearchOptions = {
   sort: "smart", minimumPrice: 0, includeUnknown: true, includeCurrent: false,
-  includePrefiltered: false, includeUnavailable: false, families: PART_FAMILIES, limit: 20
+  includePrefiltered: false, includeUnavailable: false, includeSharedReviewed: false, families: PART_FAMILIES, limit: 20
 };
 
 // Research ordering only. Never feeds the harvest qualification engine.
@@ -43,13 +45,15 @@ export function buildMachineResearchQueue(parts: readonly ResearchPart[], option
     if (key && !unique.has(key)) unique.set(key, { ...p, mpn });
   }
   const all = [...unique.values()];
-  const eligible = all.filter(p =>
+  const baseEligible = all.filter(p =>
     !ALWAYS_SCRAP_FAMILIES.includes(p.family) &&
     (options.includePrefiltered || !p.prefilter) &&
     (options.includeUnavailable || !p.state) &&
     (options.includeCurrent || needsSoldResearch(p)) &&
     options.families.includes(p.family) &&
     (p.newPrice == null ? options.includeUnknown : p.newPrice >= options.minimumPrice));
+  const eligible=baseEligible.filter(p=>options.includeSharedReviewed||options.includeCurrent||p.forceResearch||!p.sharedResearchReusable);
+  const sharedDeferred=baseEligible.length-eligible.length;
   const price = (p: ResearchPart) => p.newPrice ?? -1;
   const ratio = (p: ResearchPart) => p.newPrice != null && p.removalMinutes != null && p.removalMinutes > 0 ? p.newPrice / p.removalMinutes : -1;
   const smart = (p: ResearchPart) => (12 - familyRank[p.family]) * 50 + (p.newPrice ?? 0);
@@ -62,6 +66,6 @@ export function buildMachineResearchQueue(parts: readonly ResearchPart[], option
       || canonicalizeMpn(a.mpn).localeCompare(canonicalizeMpn(b.mpn));
   });
   return { totalUnique: all.length, invalidOrDuplicate: parts.length - all.length,
-    eligible: eligible.length, excluded: all.length - eligible.length,
+    eligible: eligible.length, excluded: all.length - eligible.length, sharedDeferred,
     queue: options.limit == null ? eligible : eligible.slice(0, options.limit) };
 }
