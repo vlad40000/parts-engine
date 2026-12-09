@@ -1,0 +1,9 @@
+# Machine SOLD research workspace (PE-MR-101–105)
+
+On a machine with a found BOM, choose **Research Machine**. Configure the priority (family and new price, price, family, or price/removal minute), optional minimum new price, families, and top 5/10/20/all. Default: smart, 20, no price floor, include unknown price, exclude current complete facts, existing prefilter and parts with recorded machine state. Compressors stay excluded. Existing forced research overrides are respected.
+
+Start a fixed queue, open the MPN-only SOLD link for each part in the browser, or use the existing preview with a permitted logged-out HTML file. Move previous/next or mark reviewed/skip. Review markers and preview data are page-local, not authoritative research or persistent progress. The MPN facts link opens the existing entry surface. No automatic tab traversal, eBay login, credential transfer, acquisition enabling, database changes or EbayDecisions calls. eBay may require sign-in; do not upload authenticated HTML. A separate account does not authorize automated collection. Persistent review/evidence processing is a later slice.
+
+Smart score is (12 - family priority rank) × 50 + known new price (unknown contributes zero to ordering only). The score is transparent research ordering, not profit or qualification. Missing/stale and incomplete current facts are eligible; zero recorded sold is not missing. D1 dedup uses original BOM display MPN; aliases are not merged. No claim of physical part presence. The optional price filter never alters qualification.
+
+Acceptance: npm run verify, then open a machine with a saved BOM, confirm exact displayed MPN, filter/order/top-N, check empty state, advance/skip, and check that no market facts or inventory changes occur. Runtime live data acquisition is not a gate for this guided slice, but remains unverified and disabled in the machine workspace.
