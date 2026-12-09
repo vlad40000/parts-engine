@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { validResearchMpn } from "./ebay-sold-preview";
 import { canonicalizeMpn } from "./mpn";
+import { rowReviewSchema, type RowReview } from "./product-research-rows";
 
 // Browser navigation only, deliberately initiated by the operator. Never fetch either URL.
 export const PRODUCT_RESEARCH_URL = "https://www.ebay.com/sh/research?marketplace=EBAY-US&tabName=SOLD";
@@ -48,6 +49,7 @@ export const productObservationSchema = z.object({
   observedAt: z.string().datetime(), windowStart: date, windowEnd: date,
   operatorReviewed: z.literal(true),
   scope: z.literal("query_results_unverified").default("query_results_unverified"),
+  rowReview: rowReviewSchema.optional(),
   sold90: quantity, averageItemCents: cents, averageShippingCents: cents,
   sellThroughBps: percent, freeShippingBps: percent, sellerCount: quantity
 }).strict().superRefine((o,ctx) => {
@@ -57,10 +59,12 @@ export const productObservationSchema = z.object({
   const age = Date.parse(o.observedAt.slice(0,10)) - Date.parse(o.windowEnd);
   if (age < -dayMs || age > dayMs)
     ctx.addIssue({code:"custom",message:"The last-90-days window must end today or an adjacent calendar day (time zone allowance)."});
-  if ([o.sold90,o.averageItemCents,o.averageShippingCents,o.sellThroughBps,o.freeShippingBps,o.sellerCount].every(v => v === null))
+  if (!o.rowReview && [o.sold90,o.averageItemCents,o.averageShippingCents,o.sellThroughBps,o.freeShippingBps,o.sellerCount].every(v => v === null))
     ctx.addIssue({code:"custom",message:"Enter at least one explicitly reported metric."});
   if (o.sold90 === 0 && (o.averageItemCents !== null || o.averageShippingCents !== null || (o.sellerCount !== null && o.sellerCount !== 0)))
     ctx.addIssue({code:"custom",message:"Zero reported units cannot have sale-price/shipping averages or positive seller count."});
+  if (o.rowReview?.selected.some(r=>r.lastSold<o.windowStart||r.lastSold>o.windowEnd))
+    ctx.addIssue({code:"custom",message:"Selected last-sold dates must be within the displayed window."});
   if (o.averageItemCents === 0)
     ctx.addIssue({code:"custom",message:"Enter a positive reported item price or leave it unknown."});
 });
@@ -78,12 +82,12 @@ function metric(raw:string, kind:"quantity"|"money"|"percent"):number|null {
   if(!Number.isSafeInteger(value))throw new Error("Metric outside supported range.");
   return value;
 }
-export function makeProductObservation(mpn:string,f:ProductFields,reviewed:boolean,now=new Date()):ProductObservation {
+export function makeProductObservation(mpn:string,f:ProductFields,reviewed:boolean,now=new Date(),rowReview?:RowReview):ProductObservation {
   if (Date.parse(f.windowEnd) - Date.parse(f.windowStart) !== 90 * dayMs)
     throw new Error("Enter the actual dates shown for Last 90 days (end minus start = 90 calendar days).");
   return productObservationSchema.parse({
     mpn,source:"ebay_product_research_manual",marketplace:"EBAY-US",condition:"used",currency:"USD",
-    observedAt:now.toISOString(),windowStart:f.windowStart,windowEnd:f.windowEnd,operatorReviewed:reviewed,scope:"query_results_unverified",
+    observedAt:now.toISOString(),windowStart:f.windowStart,windowEnd:f.windowEnd,operatorReviewed:reviewed,scope:"query_results_unverified",rowReview,
     sold90:metric(f.sold90,"quantity"),averageItemCents:metric(f.averageItem,"money"),
     averageShippingCents:metric(f.averageShipping,"money"),sellThroughBps:metric(f.sellThrough,"percent"),
     freeShippingBps:metric(f.freeShipping,"percent"),sellerCount:metric(f.sellerCount,"quantity")
