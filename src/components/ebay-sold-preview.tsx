@@ -3,7 +3,7 @@ import { useState } from "react";
 import { MAX_HTML_BYTES, soldSearchUrl, validResearchMpn, type SoldPreview } from "@/src/lib/ebay-sold-preview";
 
 const money = (n: number | null) => n == null ? "—" : `$${n.toFixed(2)}`;
-export function EbaySoldPreview({ initialMpn, liveEnabled }: { initialMpn: string; liveEnabled: boolean }) {
+export function EbaySoldPreview({ initialMpn, liveEnabled, lockMpn = false }: { initialMpn: string; liveEnabled: boolean; lockMpn?: boolean }) {
   const [mpn, setMpn] = useState(initialMpn);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -26,7 +26,7 @@ export function EbaySoldPreview({ initialMpn, liveEnabled }: { initialMpn: strin
     <h2 className="font-semibold">eBay sold-listing research · 90 days</h2>
     <p className="mb-3 text-xs text-muted">Single MPN, used listings, one public page. Preview only; not verified units sold or official sell-through. No seller credentials or paid service. Do not upload Seller Hub or authenticated pages; uploaded HTML is processed on the server, not saved by this feature.</p>
     <div className="flex flex-wrap items-end gap-2">
-      <label className="flex flex-col gap-1 text-xs">Exact MPN<input className="input mono" value={mpn} disabled={busy} onChange={e => {setMpn(e.target.value); setResult(null); setError("");}} /></label>
+      <label className="flex flex-col gap-1 text-xs">Exact MPN<input className="input mono" value={mpn} disabled={busy || lockMpn} onChange={e => {setMpn(e.target.value); setResult(null); setError("");}} /></label>
       {valid ? <a className="btn" href={soldSearchUrl(valid)} target="_blank" rel="noopener noreferrer">Open sold search ↗</a> : null}
       {liveEnabled ? <button className="btn btn-primary" disabled={!valid || busy} onClick={() => void research()}>{busy ? "Researching…" : "Research public page"}</button> : <span className="text-xs text-muted">Live acquisition disabled</span>}
       <label className="text-xs">Import logged-out public HTML<input type="file" accept=".html,.htm,text/html" className="block max-w-56 text-xs" disabled={!valid || busy} onChange={e => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) void research(f); }} /></label>

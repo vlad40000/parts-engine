@@ -18,6 +18,7 @@ import { getModelDiagrams } from "@/src/db/model-diagrams";
 import { ModelDiagramPanel, PartDiagramReferences } from "@/src/components/model-diagram-panel";
 import { diagramReferencesByMpn } from "@/src/lib/model-diagrams";
 import { canonicalizeMpn } from "@/src/lib/mpn";
+import { MachineResearch } from "@/src/components/machine-research";
 
 export const dynamic = "force-dynamic";
 
@@ -132,6 +133,13 @@ export default async function MachinePage({ params }: { params: Promise<{ id: st
       ) : null}
       {m.identityStatus !== "ok" ? <div className="card mb-5 p-3 text-sm text-wait">Model is unreadable. Read the nameplate and update this machine on Intake before it can be matched.</div> : null}
       {diagrams !== undefined && <ModelDiagramPanel machineNo={m.machineNo} entry={diagrams} />}
+      {bom?.status === "found" && parts.length > 0 && <MachineResearch key={m.machineNo} parts={parts.map(p => ({
+        mpn: p.bomMpnDisplay, description: p.description, family: p.part_family,
+        newPrice: p.new_price_min == null ? null : Number(p.new_price_min),
+        removalMinutes: p.removal.minutes, market: p.market, sold90: p.sold_90,
+        averagePrice: p.avg_price == null ? null : Number(p.avg_price), researchedAt: p.researched_at,
+        prefilter: p.prefilter, state: p.state
+      }))} />}
       <div className="card overflow-x-auto">
         <table className="w-full text-sm">
           <thead><tr><th>Diagram</th><th>MPN</th><th>Description</th><th>Family</th><th className="num">Min</th><th className="num">New $</th><th className="num">Break-even</th><th>Qualification</th><th title="Sales events imported via the Roadrunner CSV on MPNs; not live eBay listing or sale status.">Roadrunner history</th><th>State</th></tr></thead>
