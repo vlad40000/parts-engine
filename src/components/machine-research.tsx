@@ -1,47 +1,91 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { PART_FAMILIES } from "@/src/lib/part-family";
 import { buildMachineResearchQueue, DEFAULT_RESEARCH_OPTIONS, needsSoldResearch, type ResearchOptions, type ResearchPart, type ResearchSort } from "@/src/lib/machine-research";
 import { EbaySoldPreview } from "@/src/components/ebay-sold-preview";
 import { canonicalizeMpn } from "@/src/lib/mpn";
+import { ResearchSampleEntry } from "@/src/components/research-sample-entry";
+import { ProductResearchEntry } from "@/src/components/product-research-entry";
+import type { ProductObservation } from "@/src/lib/product-research";
+import { summarizeProductRows } from "@/src/lib/product-research-rows";
+import { beginResearchSession, emptyResearchSession, encodeResearchSession, finishResearchItem, makeObservation, readResearchSession, sampleStats, type ResearchSession, type SampleObservation } from "@/src/lib/machine-research-session";
 
 const money = (n: number | null) => n == null ? "Unknown" : "$" + n.toFixed(2);
 const familyLabel = (s: string) => s.replaceAll("_", " ");
-type Outcome = "reviewed" | "skipped";
-
-export function MachineResearch({ parts }: { parts: ResearchPart[] }) {
+export function MachineResearch({ parts, machineScope }: { parts: ResearchPart[]; machineScope: string }) {
   const [open, setOpen] = useState(false);
   const [options, setOptions] = useState<ResearchOptions>(DEFAULT_RESEARCH_OPTIONS);
-  const [run, setRun] = useState<ResearchPart[] | null>(null);
-  const [index, setIndex] = useState(0);
-  const [outcomes, setOutcomes] = useState<Record<string, Outcome>>({});
-  const plan = buildMachineResearchQueue(parts, options);
-  const selected = run?.[index];
-  const done = run?.filter(p => outcomes[canonicalizeMpn(p.mpn)]).length ?? 0;
+  const [session,setSession]=useState<ResearchSession>(emptyResearchSession);
+  const [loaded,setLoaded]=useState(false);
+  const [blocked,setBlocked]=useState(false);
+  const [error,setError]=useState("");
+  const previous=useRef<string|null>(null);
+  const key="parts-engine:machine-sold:v1:"+machineScope;
+  const byMpn=new Map(parts.map(p=>[p.mpn.trim(),{...p,mpn:p.mpn.trim()}]));
+  const plan=buildMachineResearchQueue(parts,options);
+  const latestProduct=new Map(session.productObservations.map(o=>[o.mpn,o]));
+  const run=session.queue.length ? session.queue.map(mpn=>byMpn.get(mpn)??null) : null;
+  const invalidRun=Boolean(run?.some(p=>p===null||p.family==="compressor"));
+  const index=session.index;
+  const selected=invalidRun?null:run?.[index];
+  const outcomes=new Map(session.outcomes.map(o=>[o.mpn,o.outcome]));
+  const done=session.outcomes.length;
+  const latest=new Map(session.observations.map(o=>[o.mpn,o]));
   const update = <K extends keyof ResearchOptions,>(key: K, value: ResearchOptions[K]) =>
     setOptions(old => ({ ...old, [key]: value }));
-  function start() {
-    setRun(plan.queue); setIndex(0); setOutcomes({});
+  function toggle(){
+    if(!loaded){
+      try {
+        const raw=window.localStorage.getItem(key);
+        setSession(readResearchSession(raw));previous.current=raw;setBlocked(false);setError("");
+      }catch{setBlocked(true);setError("Saved research could not be read. No data was overwritten. Use the original browser profile or recover the saved data before starting a new session.");}
+      setLoaded(true);
+    }
+    setOpen(v=>!v);
   }
-  function finish(outcome: Outcome) {
-    if (!selected || !run) return;
-    const next = { ...outcomes, [canonicalizeMpn(selected.mpn)]: outcome };
-    setOutcomes(next);
-    const pending = run.findIndex((p, i) => i > index && !next[canonicalizeMpn(p.mpn)]);
-    const first = run.findIndex(p => !next[canonicalizeMpn(p.mpn)]);
-    if (pending >= 0 || first >= 0) setIndex(pending >= 0 ? pending : first);
+  function persist(next:ResearchSession):boolean{
+    if(blocked||!loaded)return false;
+    try{
+      if(window.localStorage.getItem(key)!==previous.current){
+        setBlocked(true);throw new Error("This session changed in another tab. Refresh this page before making more changes.");
+      }
+      const raw=encodeResearchSession(next);
+      window.localStorage.setItem(key,raw);
+      previous.current=raw;setSession(next);setError("");return true;
+    }catch(e){setError(e instanceof Error?e.message:"Research could not be saved.");return false;}
   }
-  function reset() {
-    if (done > 0 && !window.confirm("Discard this session's local review markers? Stored market facts are unchanged.")) return;
-    setRun(null); setIndex(0); setOutcomes({});
+  function start(){try{persist(beginResearchSession(session,plan.queue.map(p=>p.mpn)));}catch(e){setError(e instanceof Error?e.message:"Could not start queue.");}}
+  function move(i:number){persist({...session,index:i});}
+  function finish(outcome:"reviewed"|"skipped",observation?:SampleObservation, productObservation?:ProductObservation):boolean{
+    if(!selected||invalidRun)return false;
+    try{return persist(finishResearchItem(session,outcome,observation,productObservation));}
+    catch(e){setError(e instanceof Error?e.message:"Could not record research.");return false;}
+  }
+  function reset(){
+    if(!window.confirm("Start a new queue? Saved observations will be retained; current queue review markers will be cleared."))return;
+    persist(beginResearchSession(session,[]));
+  }
+  function exportObservations(){
+    const url=URL.createObjectURL(new Blob([JSON.stringify({version:2,observations:session.observations,productObservations:session.productObservations},null,2)],{type:"application/json"}));
+    const a=document.createElement("a");a.href=url;a.download="machine-sold-observations.json";a.click();URL.revokeObjectURL(url);
   }
   return <section className="card mb-5 p-4" id="machine-research">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div><h2 className="font-semibold">Research Machine · eBay SOLD</h2>
       <p className="text-xs text-muted">Prioritize exact BOM MPNs using existing market facts, new price and part family. No automatic eBay requests or changes to harvest qualification.</p></div>
-      <button type="button" className="btn btn-primary" onClick={() => setOpen(v => !v)} aria-expanded={open}>{open ? "Hide research workspace" : "Research Machine"}</button>
+      <button type="button" className="btn btn-primary" onClick={toggle} aria-expanded={open}>{open ? "Hide research workspace" : "Research Machine"}</button>
     </div>
     {open && <div className="mt-4">
+      {error && <p role="alert" className="mb-2 text-sm text-stop">{error}</p>}
+      <p className="mb-2 text-xs text-muted">Saved on this browser and machine only. Not synced, not authoritative market facts. Clearing browser data removes saved research; export a backup.</p>
+      <button type="button" className="btn mb-2" disabled={!session.observations.length&&!session.productObservations.length} onClick={exportObservations}>Export {session.observations.length+session.productObservations.length} saved observation(s) (JSON)</button>
+      {session.observations.length>0 && <details className="mb-3 text-sm"><summary className="cursor-pointer">Saved observation history ({session.observations.length})</summary>
+        <div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th>MPN</th><th>Recorded</th><th>Source</th><th>Observed</th><th>Known price</th><th>Average</th><th>Median</th></tr></thead><tbody>
+        {session.observations.map((o,i)=>{const s=sampleStats(o.pricesCents);return <tr key={i}><td>{o.mpn}</td><td>{o.observedAt}</td><td>{o.source.replaceAll("_"," ")}</td><td>{s.observed}</td><td>{s.known}</td><td>{money(s.average)}</td><td>{money(s.median)}</td></tr>;})}
+        </tbody></table></div></details>}
+      {session.productObservations.length>0 && <details className="mb-3 text-sm"><summary className="cursor-pointer">Product Research query history — exact-MPN comparability unverified ({session.productObservations.length})</summary><div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th>MPN</th><th>Window</th><th>Recorded</th><th>Query units sold</th><th>Query avg item</th><th>Avg shipping</th><th>Sell-through</th><th>Free shipping</th><th>Sellers</th><th>Reviewed partial rows</th></tr></thead><tbody>{session.productObservations.map((o,i)=><tr key={i}><td>{o.mpn}</td><td>{o.windowStart} – {o.windowEnd}</td><td>{o.observedAt}</td><td>{o.sold90??"Unknown"}</td><td>{money(o.averageItemCents===null?null:o.averageItemCents/100)}</td><td>{money(o.averageShippingCents===null?null:o.averageShippingCents/100)}</td><td>{o.sellThroughBps===null?"Unknown":o.sellThroughBps/100+"%"}</td><td>{o.freeShippingBps===null?"Unknown":o.freeShippingBps/100+"%"}</td><td>{o.sellerCount??"Unknown"}</td><td>{o.rowReview?(()=>{const s=summarizeProductRows(o.rowReview.selected);return `${o.rowReview.selected.length}/${o.rowReview.copiedRowCount} rows · ${s.units} reported units · ${money(s.averageItemCents===null?null:s.averageItemCents/100)} avg`;})():"—"}</td></tr>)}</tbody></table></div></details>}
+      {blocked && <p className="text-sm text-wait">Changes disabled. Refresh to reload the saved session.</p>}
+      {invalidRun && <p role="alert" className="text-sm text-wait">The saved queue no longer matches the current BOM or includes a scrap-only family. Start a new queue to continue; saved observations are retained.</p>}
       {!run ? <>
         <div className="grid gap-3 text-sm sm:grid-cols-3">
           <label className="flex flex-col gap-1">Priority
@@ -66,38 +110,48 @@ export function MachineResearch({ parts }: { parts: ResearchPart[] }) {
           <div className="my-2 flex gap-2"><button type="button" className="btn" onClick={() => update("families", PART_FAMILIES)}>Select all</button><button type="button" className="btn" onClick={() => update("families", [])}>Clear</button></div>
           <div className="grid gap-2 sm:grid-cols-3">{PART_FAMILIES.map(f => <label key={f}><input type="checkbox" checked={options.families.includes(f)} onChange={e => update("families", e.target.checked ? [...options.families, f] : options.families.filter(x => x !== f))}/> {familyLabel(f)}</label>)}</div>
         </details>
-        <p className="mb-2 text-sm">{plan.totalUnique} valid unique MPNs · {plan.eligible} eligible · {plan.excluded} filtered out · {plan.invalidOrDuplicate} invalid or repeated rows · {plan.queue.length} in this batch.</p>
-        <button type="button" className="btn btn-primary" disabled={!plan.queue.length} onClick={start}>Start SOLD research ({plan.queue.length})</button>
-        <p className="mt-2 text-xs text-muted">Unknown new price is not zero or proof of discontinuation. Current but incomplete sold facts are still eligible. Price filters apply only to this queue.</p>
+        <p className="mb-2 text-sm">{plan.totalUnique} valid unique MPNs in scope · {plan.eligible} eligible · {plan.excluded} filtered out · {plan.invalidOrDuplicate} invalid or repeated rows · {plan.queue.length} in this batch.</p>
+        <button type="button" className="btn btn-primary" disabled={blocked||!plan.queue.length} onClick={start}>Start SOLD research ({plan.queue.length})</button>
+        <p className="mt-2 text-xs text-muted">Unknown new price is not zero or proof of discontinuation. Current but incomplete sold facts are still eligible. Local observations are displayed but do not exclude parts from a new batch. Only existing market-fact eligibility controls the queue. Price filters apply only to this queue.</p>
       </> : <>
         <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
           <strong>{done} / {run.length} reviewed or skipped</strong>
-          <button type="button" className="btn" onClick={reset}>Change queue / start over</button>
+          <button type="button" className="btn" disabled={blocked} onClick={reset}>Change queue / start over</button>
         </div>
-        <p className="mb-2 text-xs text-muted">Progress is local to this open page. Reviewed means operator-reviewed, not verified sales or saved market facts. No automatic search, login or bulk extraction.</p>
+        <p className="mb-2 text-xs text-muted">Progress is saved after every successful action in this browser. Reviewed means operator-reviewed, not verified sales or saved market facts. No automatic search, login or bulk extraction.</p>
         {selected && <div className="mb-4">
           <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-            <button type="button" className="btn" disabled={index === 0} onClick={() => setIndex(i => i - 1)}>Previous</button>
+            <button type="button" className="btn" disabled={blocked||index === 0} onClick={() => move(index-1)}>Previous</button>
             <strong>{index + 1} / {run.length} · {selected.mpn} · {selected.description}</strong>
-            <button type="button" className="btn" disabled={index + 1 >= run.length} onClick={() => setIndex(i => i + 1)}>Next</button>
+            <button type="button" className="btn" disabled={blocked||index + 1 >= run.length} onClick={() => move(index+1)}>Next</button>
           </div>
-          <EbaySoldPreview key={selected.mpn} initialMpn={selected.mpn} liveEnabled={false} lockMpn />
+          <ProductResearchEntry key={selected.mpn} mpn={selected.mpn} disabled={blocked} onSave={o=>finish("reviewed",undefined,o)}/>
+          <details className="mb-3"><summary className="cursor-pointer text-sm">Fallback: partial listing samples (not Product Research)</summary>
+          <EbaySoldPreview key={selected.mpn} initialMpn={selected.mpn} liveEnabled={false} lockMpn onSaveSample={blocked?undefined:result=>{
+            if(result.mpn!==selected.mpn||result.source!=="uploaded_page")return false;
+            try{return finish("reviewed",makeObservation(selected.mpn,result.listings.map(l=>l.price!=null&&l.price>0?Math.round(l.price*100):null),result.listings.length===0,"logged_out_html_sample"));}
+            catch(e){setError(e instanceof Error?e.message:"Could not save preview.");return false;}
+          }} />
+          <ResearchSampleEntry key={selected.mpn} mpn={selected.mpn} disabled={blocked} onSave={o=>finish("reviewed",o)}/>
+          </details>
+          {latest.get(selected.mpn) && <p className="mb-2 text-xs text-muted">Latest saved sample: {latest.get(selected.mpn)!.observedAt} · {latest.get(selected.mpn)!.source.replaceAll("_"," ")} · {sampleStats(latest.get(selected.mpn)!.pricesCents).observed} observed · {money(sampleStats(latest.get(selected.mpn)!.pricesCents).average)} avg visible item price</p>}
           <div className="flex flex-wrap gap-2">
             <a className="btn" href={`/mpns/${encodeURIComponent(canonicalizeMpn(selected.mpn))}`} target="_blank" rel="noopener noreferrer">Open MPN facts ↗</a>
-            <button type="button" className="btn btn-primary" onClick={() => finish("reviewed")}>Mark reviewed &amp; next</button>
-            <button type="button" className="btn" onClick={() => finish("skipped")}>Skip &amp; next</button>
+            <button type="button" className="btn btn-primary" disabled={blocked} onClick={() => finish("reviewed")}>Mark reviewed without sample &amp; next</button>
+            <button type="button" className="btn" disabled={blocked} onClick={() => finish("skipped")}>Skip &amp; next</button>
           </div>
         </div>}
         {done === run.length && <p role="status" className="my-2 font-semibold">All items in this batch reviewed or skipped.</p>}
       </>}
       <div className="mt-3 overflow-x-auto"><table className="w-full text-sm">
-        <thead><tr><th>#</th><th>MPN / part</th><th>Family</th><th>New price</th><th>Removal min</th><th>Stored sold 90d</th><th>Stored avg price</th><th>Status</th></tr></thead>
-        <tbody>{(run ?? plan.queue).map((p, i) => <tr key={canonicalizeMpn(p.mpn)}><td>{i + 1}</td>
-          <td>{run ? <button type="button" className="text-accent underline" onClick={() => setIndex(i)} aria-current={i === index ? "true" : undefined}>{p.mpn}</button> : <span className="mono">{p.mpn}</span>}<div className="text-xs">{p.description}</div></td>
+        <thead><tr><th>#</th><th>MPN / part</th><th>Family</th><th>New price</th><th>Removal min</th><th>Stored sold 90d</th><th>Stored avg price</th><th>Local Product Research / sample</th><th>Status</th></tr></thead>
+        <tbody>{(run ?? plan.queue).map((p, i) => p ? <tr key={canonicalizeMpn(p.mpn)}><td>{i + 1}</td>
+          <td>{run ? <button type="button" className="text-accent underline" disabled={blocked||invalidRun} onClick={() => move(i)} aria-current={i === index ? "true" : undefined}>{p.mpn}</button> : <span className="mono">{p.mpn}</span>}<div className="text-xs">{p.description}</div></td>
           <td>{familyLabel(p.family)}</td><td>{money(p.newPrice)}</td><td>{p.removalMinutes ?? "—"}</td>
           <td>{p.sold90 ?? "—"}</td><td>{money(p.averagePrice)}</td>
-          <td>{outcomes[canonicalizeMpn(p.mpn)] ?? (needsSoldResearch(p) ? p.market === "current" ? "Incomplete" : p.market : "Current")}{p.state ? " · " + p.state : ""}{p.prefilter ? <div className="text-xs text-muted">{p.prefilter}</div> : null}</td>
-        </tr>)}</tbody></table></div>
+          <td>{latestProduct.has(p.mpn)&&<div>Product Research query (unverified): {latestProduct.get(p.mpn)!.sold90??"Unknown"} units · {money(latestProduct.get(p.mpn)!.averageItemCents===null?null:latestProduct.get(p.mpn)!.averageItemCents!/100)} avg · {latestProduct.get(p.mpn)!.windowEnd}{latestProduct.get(p.mpn)!.rowReview&&<div>Reviewed subset: {summarizeProductRows(latestProduct.get(p.mpn)!.rowReview!.selected).units} reported units</div>}</div>}{latest.has(p.mpn)?<>{sampleStats(latest.get(p.mpn)!.pricesCents).observed} observed · {money(sampleStats(latest.get(p.mpn)!.pricesCents).average)} avg</>:"—"}</td>
+          <td>{outcomes.get(p.mpn) ?? (needsSoldResearch(p) ? p.market === "current" ? "Incomplete" : p.market : "Current")}{p.state ? " · " + p.state : ""}{p.prefilter ? <div className="text-xs text-muted">{p.prefilter}</div> : null}</td>
+        </tr>:<tr key={session.queue[i]}><td>{i+1}</td><td colSpan={8}>{session.queue[i]} — no longer in current BOM</td></tr>)}</tbody></table></div>
       <p className="mt-2 text-xs text-muted">Model BOM membership does not prove physical presence or serial applicability. Stored market facts may be stale or mixed-condition; this is research ordering, not a harvest decision.</p>
     </div>}
   </section>;
