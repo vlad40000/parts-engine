@@ -6,7 +6,7 @@ import {saveSharedBatchResearchAction} from "@/app/shared-product-research-actio
 import type {SharedProductResearch} from "@/src/lib/shared-product-research";
 
 const money=(c:number|null)=>c===null?"Unknown":"$"+(c/100).toFixed(2);
-export function BatchProductResearch({mpns,machineScope,onSaved,onClose}:{mpns:string[];machineScope:string;onSaved:(rows:SharedProductResearch[])=>void;onClose:()=>void}){
+export function BatchProductResearch({mpns,machineScope,onSaved,onClose,onNext}:{mpns:string[];machineScope:string;onSaved:(rows:SharedProductResearch[])=>void;onClose:()=>void;onNext:()=>void}){
   const [preview,setPreview]=useState<BatchPreview|null>(null);
   const [ids,setIds]=useState<string[]>([]);
   const [confirmed,setConfirmed]=useState(false);
@@ -39,7 +39,7 @@ export function BatchProductResearch({mpns,machineScope,onSaved,onClose}:{mpns:s
     finally{lock.current=false;setSaving(false);}
   }
   return <section className="card mb-4 p-3">
-    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Batch SOLD screening · {mpns.length} MPNs</h3><button type="button" className="btn" disabled={saving} onClick={onClose}>{saved?"Return to queue":"Close batch"}</button></div>
+    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">Batch SOLD screening · {mpns.length} MPNs</h3><button type="button" className="btn" disabled={saving} onClick={onClose}>{saved?"Return to queue":"Cancel batch"}</button></div>
     <p className="text-xs text-muted">Manual search in your separate eBay profile. One copy/paste, one confirmation, one database save. Partial reviewed evidence only; no automated eBay access.</p>
     <label className="block text-xs">Research address<input className="input block w-full" readOnly value={url} onFocus={e=>e.currentTarget.select()}/></label>
     <div className="my-2 flex gap-2"><button className="btn btn-primary" type="button" disabled={saving||saved} onClick={()=>void copy()}>Copy batch research address</button><button className="btn" type="button" disabled={saving||saved||!!preview} onClick={()=>setUrl(batchResearchUrl(mpns))}>Refresh address dates</button></div>
@@ -64,6 +64,7 @@ export function BatchProductResearch({mpns,machineScope,onSaved,onClose}:{mpns:s
       <label className="my-2 block text-sm"><input type="checkbox" checked={confirmed} disabled={saving||saved} onChange={e=>setConfirmed(e.target.checked)}/> I checked eBay US, Used, SOLD, current Last 90 days, the stated date basis and comparability of included rows. Results are partial, not full exact-MPN demand.</label>
       <button className="btn btn-primary" type="button" disabled={saving||saved||!confirmed||!ids.length} onClick={()=>void save()}>{saving?"Saving…":saved?"Batch saved":"Save selected MPN evidence"}</button>
     </>}
+    <div className="my-2"><button className="btn" type="button" disabled={saving} onClick={onNext}>{saved?"Next batch":"Pass over this batch (unresolved) & next"}</button><p className="text-xs text-muted">Passed-over MPNs are only removed from this open workspace’s batch sequence, not marked researched or zero sales.</p></div>
     {error&&<p role="alert" className="text-sm text-stop">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
   </section>;
 }

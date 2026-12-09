@@ -48,3 +48,44 @@ describe("manual batch screening",()=>{
     expect(buildBatchObservations(mpns,p,["paste:1"],true,now)).toHaveLength(1);
   });
 });
+
+describe("26-row observed batch shape, sanitized",()=>{
+  it("reconciles the copied numbers; leaves unmatched and duplicate candidates excluded",()=>{
+    const observed=[
+      ["Other thermostat 8573713 3977394","11.87",32,"379.89","0.00","Dec 6, 2026"],
+      ["Other control W11284145","74.41",7,"520.88","0.00","Dec 6, 2026"],
+      ["OEM control W11284145","74.98",3,"224.94","0.00","Dec 2, 2026"],
+      ["Thermal Fuse 3977393 3399848 279816","10.03",4,"40.10","0.00","Nov 29, 2026"],
+      ["Thermostat SET OF 3 3399848","15.00",2,"30.00","0.00","Oct 22, 2026"],
+      ["OEM control W11479877","97.99",1,"97.99","0.00","Nov 10, 2026"],
+      ["Control W11479877","80.00",1,"80.00","0.00","Nov 10, 2026"],
+      ["Washer control board W11543994","49.94",1,"49.94","0.00","Nov 18, 2026"],
+      ["Control W11538088 W11543994","89.00",1,"89.00","0.00","Sep 28, 2026"],
+      ["Other control W11284145 A12345","47.19",1,"47.19","0.00","Oct 15, 2026"],
+      ["Other control W11284145 B12345","64.44",1,"64.44","0.00","Sep 24, 2026"],
+      ["Other thermostat 8573713 3977394","9.99",1,"9.99","4.99","Oct 5, 2026"],
+      ["279816 AH334299 EA334299 PS334299 thermostat kit","15.00",1,"15.00","5.80","Dec 5, 2026"],
+      ["W11284145 W11543994 4974974 module with harness","76.00",1,"76.00","8.14","Nov 28, 2026"],
+      ["Thermal Cut Off 3977393 279816","4.68",1,"4.68","6.99","Nov 24, 2026"],
+      ["W11543994 W11284145 control free shipping","62.99",1,"62.99","0.00","Oct 31, 2026"],
+      ["Control W11479877 W11543994 W11553746 W11201399","69.00",1,"69.00","15.85","Nov 5, 2026"],
+      ["Control W11284145 W11543994 untested","35.96",1,"35.96","15.24","Sep 28, 2026"],
+      ["WP3387747 heating element and 279816 thermostat kit","10.00",1,"10.00","8.75","Sep 27, 2026"],
+      ["OEM control W11538088 W11543994","85.00",1,"85.00","0.00","Sep 29, 2026"],
+      ["Control W11284145 W11543994 W11538088","83.89",1,"83.89","0.00","Nov 16, 2026"],
+      ["OEM control W11284145","74.98",1,"74.98","0.00","Dec 2, 2026"],
+      ["Control W11284145 W11543994","42.00",1,"42.00","0.00","Sep 10, 2026"],
+      ["Control W11538088 W11543994","67.00",1,"67.00","0.00","Nov 2, 2026"],
+      ["Control W11284145 W11543994","67.00",1,"67.00","0.00","Nov 11, 2026"],
+      ["Control W11543994 W11284145","57.00",1,"57.00","0.00","Oct 8, 2026"],
+    ] as const;
+    const paste=head+"\n"+observed.map(([title,avg,units,sales,ship,day])=>[title,", preview full size image",title,"Edit","$"+avg,"Fixed price","$"+ship,(ship==="0.00"?"100":"0")+"% Free shipping",String(units),"$"+sales,"–",day].join("\n")).join("\n");
+    const p=parseBatchClipboard(paste,mpns,now);
+    expect(p.rows).toHaveLength(26);
+    expect(summarizeProductRows(p.rows).units).toBe(69);
+    expect(p.reconciles).toBe(true);
+    expect(summarizeProductRows(p.rows.filter(r=>r.matches.includes(mpns[0])))).toMatchObject({units:7,itemSalesCents:6978,averageItemCents:997});
+    expect(summarizeProductRows(p.rows.filter(r=>r.matches.includes(mpns[1])))).toMatchObject({units:12,itemSalesCents:78478,averageItemCents:6540});
+    expect(p.rows.filter(r=>r.reason?.includes("duplicate")).length).toBe(2);
+  });
+});

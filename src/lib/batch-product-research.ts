@@ -19,8 +19,11 @@ const token=(mpn:string)=>new RegExp("(^|[^A-Z0-9])"+mpn.replace(/[.*+?^$(){}|[\
 const normalized=(s:string)=>s.toLowerCase().replace(/\s+/g," ").trim();
 const dateRange=/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4} [–—-] (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}$/;
 function date(s:string){
-  const d=new Date(s+" UTC");
-  if(!Number.isFinite(d.getTime()))throw Error("Invalid displayed date.");
+  const m=/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2}), (\d{4})$/.exec(s);
+  if(!m)throw Error("Invalid displayed date.");
+  const month="Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ").indexOf(m[1]);
+  const d=new Date(Date.UTC(Number(m[3]),month,Number(m[2])));
+  if(d.getUTCMonth()!==month||d.getUTCDate()!==Number(m[2])||d.getUTCFullYear()!==Number(m[3]))throw Error("Invalid displayed date.");
   return d.toISOString().slice(0,10);
 }
 export function parseBatchClipboard(raw:string,mpns:readonly string[],now=new Date()):BatchPreview{

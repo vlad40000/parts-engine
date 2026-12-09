@@ -29,13 +29,17 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
   const [saving,setSaving]=useState(false);
   const [batch,setBatch]=useState<string[]|null>(null);
   const [batchSize,setBatchSize]=useState(5);
+  const [attempted,setAttempted]=useState<string[]>([]);
   const savingRef=useRef(false);
   const busy=blocked||saving;
   const sharedByKey=new Map(shared.map(s=>[s.key,s]));
   const canReuse=(p:ResearchPart)=>!p.forceResearch&&reusableSharedEvidence(sharedByKey.get(canonicalizeMpn(p.mpn)),sharedMaxAgeDays);
   const key="parts-engine:machine-sold:v1:"+machineScope;
   const byMpn=new Map(parts.map(p=>[p.mpn.trim(),{...p,mpn:p.mpn.trim()}]));
-  const plan=buildMachineResearchQueue(parts.map(p=>({...p,sharedResearchReusable:canReuse(p)})),options);
+  const prepared=parts.map(p=>({...p,sharedResearchReusable:canReuse(p)}));
+  const plan=buildMachineResearchQueue(prepared,options);
+  const batchPlan=buildMachineResearchQueue(prepared.filter(p=>!attempted.includes(canonicalizeMpn(p.mpn))),options);
+  const batchCandidates=batchPlan.queue.slice(0,batchSize).map(p=>p.mpn);
   const latestProduct=new Map(session.productObservations.map(o=>[o.mpn,o]));
   const run=session.queue.length ? session.queue.map(mpn=>byMpn.get(mpn)??null) : null;
   const invalidRun=Boolean(run?.some(p=>p===null||p.family==="compressor"));
@@ -123,7 +127,7 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
       {session.productObservations.length>0 && <details className="mb-3 text-sm"><summary className="cursor-pointer">Product Research query history — exact-MPN comparability unverified ({session.productObservations.length})</summary><div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th>MPN</th><th>Window</th><th>Recorded</th><th>Query units sold</th><th>Query avg item</th><th>Avg shipping</th><th>Sell-through</th><th>Free shipping</th><th>Sellers</th><th>Reviewed partial rows</th></tr></thead><tbody>{session.productObservations.map((o,i)=><tr key={i}><td>{o.mpn}</td><td>{o.windowStart} – {o.windowEnd}</td><td>{o.observedAt}</td><td>{o.sold90??"Unknown"}</td><td>{money(o.averageItemCents===null?null:o.averageItemCents/100)}</td><td>{money(o.averageShippingCents===null?null:o.averageShippingCents/100)}</td><td>{o.sellThroughBps===null?"Unknown":o.sellThroughBps/100+"%"}</td><td>{o.freeShippingBps===null?"Unknown":o.freeShippingBps/100+"%"}</td><td>{o.sellerCount??"Unknown"}</td><td>{o.rowReview?(()=>{const s=summarizeProductRows(o.rowReview.selected);return `${o.rowReview.selected.length}/${o.rowReview.copiedRowCount} rows · ${s.units} reported units · ${money(s.averageItemCents===null?null:s.averageItemCents/100)} avg`;})():"—"}</td></tr>)}</tbody></table></div></details>}
       {blocked && <p className="text-sm text-wait">Changes disabled. Refresh to reload the saved session.</p>}
       {invalidRun && <p role="alert" className="text-sm text-wait">The saved queue no longer matches the current BOM or includes a scrap-only family. Start a new queue to continue; saved observations are retained.</p>}
-      {batch ? <BatchProductResearch key={batch.join("|")} mpns={batch} machineScope={machineScope} onClose={()=>{setBatch(null);void refreshShared();}} onSaved={()=>{void refreshShared();}}/> : !run ? <>
+      {batch ? <BatchProductResearch key={batch.join("|")} mpns={batch} machineScope={machineScope} onClose={()=>{setBatch(null);void refreshShared();}} onSaved={()=>{setAttempted(old=>[...new Set([...old,...batch.map(canonicalizeMpn)])]);void refreshShared();}} onNext={()=>{setAttempted(old=>[...new Set([...old,...batch.map(canonicalizeMpn)])]);setBatch(null);void refreshShared();}}/> : !run ? <>
         <div className="grid gap-3 text-sm sm:grid-cols-3">
           <label className="flex flex-col gap-1">Priority
             <select className="input" value={options.sort} onChange={e => update("sort", e.target.value as ResearchSort)}>
@@ -149,7 +153,8 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
           <div className="grid gap-2 sm:grid-cols-3">{PART_FAMILIES.map(f => <label key={f}><input type="checkbox" checked={options.families.includes(f)} onChange={e => update("families", e.target.checked ? [...options.families, f] : options.families.filter(x => x !== f))}/> {familyLabel(f)}</label>)}</div>
         </details>
         <p className="mb-2 text-sm">{plan.totalUnique} valid unique MPNs in scope · {plan.eligible} eligible · {plan.excluded} filtered out · {plan.invalidOrDuplicate} invalid or repeated rows · {plan.queue.length} in this batch. {plan.sharedDeferred} deferred because recent reviewed partial evidence is available.</p>
-        <div className="my-2 flex flex-wrap items-center gap-2"><label className="text-sm">MPNs per search <select className="input" value={batchSize} onChange={e=>setBatchSize(Number(e.target.value))}>{[2,3,4,5].map(n=><option key={n} value={n}>{n}</option>)}</select></label><button type="button" className="btn btn-primary" disabled={busy||sharedStatus!=="ready"||plan.queue.length<2} onClick={()=>setBatch(plan.queue.slice(0,batchSize).map(p=>p.mpn))}>Start Batch SOLD screening ({Math.min(batchSize,plan.queue.length)})</button><button type="button" className="btn" disabled={busy||sharedStatus==="loading"||!plan.queue.length} onClick={start}>Individual SOLD research ({plan.queue.length})</button></div>
+        <div className="my-2 flex flex-wrap items-center gap-2"><label className="text-sm">MPNs per search <select className="input" value={batchSize} onChange={e=>setBatchSize(Number(e.target.value))}>{[2,3,4,5].map(n=><option key={n} value={n}>{n}</option>)}</select></label><button type="button" className="btn btn-primary" disabled={busy||sharedStatus!=="ready"||batchCandidates.length<2} onClick={()=>setBatch(batchCandidates)}>Start Batch SOLD screening ({batchCandidates.length})</button><button type="button" className="btn" disabled={busy||sharedStatus==="loading"||!plan.queue.length} onClick={start}>Individual SOLD research ({plan.queue.length})</button></div>
+        <p className="text-xs text-muted">{attempted.length} MPNs already screened or passed over in this open workspace; unresolved parts remain eligible for individual research. {batchCandidates.length===1?"One remaining batch candidate: use individual research.":""} <button className="btn" type="button" disabled={!attempted.length||busy} onClick={()=>setAttempted([])}>Reset batch progress</button></p>
         <p className="mt-2 text-xs text-muted">Unknown new price is not zero or proof of discontinuation. Current but incomplete sold facts are still eligible. Local-only observations do not exclude parts. Recent shared reviewed subsets are deferred from new acquisition batches using the existing research freshness setting; query-only, stale and force-research parts remain eligible. Include current/shared research overrides this deferral. No qualification changes. Price filters apply only to this queue.</p>
       </> : <>
         <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
