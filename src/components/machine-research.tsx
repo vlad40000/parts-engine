@@ -1,5 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { loadSharedProductResearchAction, saveSharedProductResearchAction } from "@/app/shared-product-research-actions";
 import { reusableSharedEvidence, type SharedProductResearch } from "@/src/lib/shared-product-research";
 import { PART_FAMILIES } from "@/src/lib/part-family";
@@ -16,6 +17,7 @@ import { beginResearchSession, emptyResearchSession, encodeResearchSession, fini
 const money = (n: number | null) => n == null ? "Unknown" : "$" + n.toFixed(2);
 const familyLabel = (s: string) => s.replaceAll("_", " ");
 export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { parts: ResearchPart[]; machineScope: string; sharedMaxAgeDays:number }) {
+  const router=useRouter();
   const [open, setOpen] = useState(false);
   const [options, setOptions] = useState<ResearchOptions>(DEFAULT_RESEARCH_OPTIONS);
   const [session,setSession]=useState<ResearchSession>(emptyResearchSession);
@@ -95,7 +97,7 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
       const result=await saveSharedProductResearchAction(JSON.parse(machineScope),o);
       if(!result.ok){setError(result.message);return false;}
       setShared(old=>{const prior=old.find(x=>x.key===result.row.key);return prior&&(prior.windowEnd>result.row.windowEnd||(prior.windowEnd===result.row.windowEnd&&prior.observedAt>result.row.observedAt))?old:[...old.filter(x=>x.key!==result.row.key),result.row];});
-      setSharedMessage("Shared evidence saved permanently.");
+      setSharedMessage("Shared evidence saved permanently.");router.refresh();
       if(advance&&!persist(next)){setSharedMessage("Shared evidence saved permanently, but local queue advance failed. Retry or refresh; identical shared saves are deduplicated.");return false;}
       return true;
     }catch{setError("Shared save or queue update could not be confirmed. Retry; identical shared evidence is deduplicated.");return false;}
@@ -129,7 +131,7 @@ export function MachineResearch({ parts, machineScope, sharedMaxAgeDays }: { par
       {session.productObservations.length>0 && <details className="mb-3 text-sm"><summary className="cursor-pointer">Product Research query history — exact-MPN comparability unverified ({session.productObservations.length})</summary><div className="overflow-x-auto"><table className="w-full text-xs"><thead><tr><th>MPN</th><th>Window</th><th>Recorded</th><th>Query units sold</th><th>Query avg item</th><th>Avg shipping</th><th>Sell-through</th><th>Free shipping</th><th>Sellers</th><th>Reviewed partial rows</th></tr></thead><tbody>{session.productObservations.map((o,i)=><tr key={i}><td>{o.mpn}</td><td>{o.windowStart} – {o.windowEnd}</td><td>{o.observedAt}</td><td>{o.sold90??"Unknown"}</td><td>{money(o.averageItemCents===null?null:o.averageItemCents/100)}</td><td>{money(o.averageShippingCents===null?null:o.averageShippingCents/100)}</td><td>{o.sellThroughBps===null?"Unknown":o.sellThroughBps/100+"%"}</td><td>{o.freeShippingBps===null?"Unknown":o.freeShippingBps/100+"%"}</td><td>{o.sellerCount??"Unknown"}</td><td>{o.rowReview?(()=>{const s=summarizeProductRows(o.rowReview.selected);return `${o.rowReview.selected.length}/${o.rowReview.copiedRowCount} rows · ${s.units} reported units · ${money(s.averageItemCents===null?null:s.averageItemCents/100)} avg`;})():"—"}</td></tr>)}</tbody></table></div></details>}
       {blocked && <p className="text-sm text-wait">Changes disabled. Refresh to reload the saved session.</p>}
       {invalidRun && <p role="alert" className="text-sm text-wait">The saved queue no longer matches the current BOM or includes a scrap-only family. Start a new queue to continue; saved observations are retained.</p>}
-      {batch ? <BatchProductResearch key={batch.join("|")} mpns={batch} parts={batch.flatMap(m=>{const p=byMpn.get(m);return p?[p]:[];})} machineScope={machineScope} onCoverage={max=>{if(max<batch.length){setBatchSize(old=>Math.min(old,max));setBatchNotice("Prior batch may be incomplete; next batch capped at "+max+". You can change the size.");}}} onSmallerBatch={()=>{const n=Math.max(2,Math.min(3,batch.length-1));setBatchSize(n);setBatch(batch.slice(0,n));}} onClose={()=>{setBatch(null);void refreshShared();}} onSaved={rows=>{setShared(old=>[...old.filter(x=>!rows.some(r=>r.key===x.key)),...rows]);setAttempted(old=>[...new Set([...old,...batch.map(canonicalizeMpn)])]);void refreshShared();}} onNext={()=>{setAttempted(old=>[...new Set([...old,...batch.map(canonicalizeMpn)])]);setBatch(null);void refreshShared();}}/> : !run ? <>
+      {batch ? <BatchProductResearch key={batch.join("|")} mpns={batch} parts={batch.flatMap(m=>{const p=byMpn.get(m);return p?[p]:[];})} machineScope={machineScope} onCoverage={max=>{if(max<batch.length){setBatchSize(old=>Math.min(old,max));setBatchNotice("Prior batch may be incomplete; next batch capped at "+max+". You can change the size.");}}} onSmallerBatch={()=>{const n=Math.max(2,Math.min(3,batch.length-1));setBatchSize(n);setBatch(batch.slice(0,n));}} onClose={()=>{setBatch(null);void refreshShared();}} onSaved={rows=>{router.refresh();setShared(old=>[...old.filter(x=>!rows.some(r=>r.key===x.key)),...rows]);setAttempted(old=>[...new Set([...old,...batch.map(canonicalizeMpn)])]);void refreshShared();}} onNext={()=>{setAttempted(old=>[...new Set([...old,...batch.map(canonicalizeMpn)])]);setBatch(null);void refreshShared();}}/> : !run ? <>
         <div className="grid gap-3 text-sm sm:grid-cols-3">
           <label className="flex flex-col gap-1">Priority
             <select className="input" value={options.sort} onChange={e => update("sort", e.target.value as ResearchSort)}>

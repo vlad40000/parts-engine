@@ -6,6 +6,7 @@ import { sql } from "drizzle-orm";
 import type { Db } from "../src/db/types";
 import { saveSharedProductResearch,readSharedProductResearch,observationIdentity,saveSharedBatchResearch } from "../src/db/shared-product-research";
 import { makeProductObservation } from "../src/lib/product-research";
+import {researchPlanning} from "../src/lib/machine-research-planning";
 import { reusableSharedEvidence,sharedSummary } from "../src/lib/shared-product-research";
 const now=new Date("2026-12-09T18:00:00Z");
 const fields={windowStart:"2026-09-10",windowEnd:"2026-12-09",sold90:"",averageItem:"$15.00",averageShipping:"",sellThrough:"",freeShipping:"",sellerCount:""};
@@ -51,7 +52,14 @@ describe("shared Product Research",()=>{
       const saved=await saveSharedBatchResearch(db,["1","B","M1"],[x,y]);expect(saved).toHaveLength(2);
       expect((await saveSharedBatchResearch(db,["1","B","M1"],[x,y])).length).toBe(2);
       expect(Number((await db.execute(sql`select count(*) n from product_research_observations`)).rows[0].n)).toBe(4);
-      expect((await readSharedProductResearch(db,["2","B","M2"])).find(r=>r.key==="DEF456")?.batchScreening).toBe(true);
+      const cross=(await readSharedProductResearch(db,["2","B","M2"])).find(r=>r.key==="DEF456");
+      expect(cross?.batchScreening).toBe(true);
+      expect(cross?.originMachineNo).toBe("1");
+      expect(cross?.reviewedUnits).toBe(3);
+      expect(cross?.reviewedAverageCents).toBe(1500);
+      const planning=researchPlanning({mpn:"DEF456",family:"motor",state:null,prefilter:null,suspect:false,removalMinutes:5,packagingCost:1,shipLabelCost:2,appliance:"Washer"},cross,{finalValueFeePct:10,promotedListingPct:0,marketplaceTaxPct:0,perOrderFee:0.4,defaultShipLabel:8,packShipLabor:1,laborRateHr:15,ordinarySold90Minimum:3,minimumSellThroughPct:null,minimumProfitMarginPct:null,harvestOverhead:{Washer:1,Dryer:1,Range:1,Refrigerator:1,Dishwasher:1,fallback:1}},30,now);
+      expect(planning.status).toBe("review_first");
+      expect(planning.economics?.P).toBe(15);
       expect((await db.execute(sql`select * from market_facts`)).rows).toEqual([]);
     }finally{await pg.close();}
   },20000);

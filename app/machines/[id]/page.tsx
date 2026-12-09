@@ -19,6 +19,11 @@ import { ModelDiagramPanel, PartDiagramReferences } from "@/src/components/model
 import { diagramReferencesByMpn } from "@/src/lib/model-diagrams";
 import { canonicalizeMpn } from "@/src/lib/mpn";
 import { MachineResearch } from "@/src/components/machine-research";
+import { readSharedProductResearch } from "@/src/db/shared-product-research";
+import type { SharedProductResearch } from "@/src/lib/shared-product-research";
+import { researchPlanning } from "@/src/lib/machine-research-planning";
+import { MachineResearchPlanningCell } from "@/src/components/machine-research-planning-cell";
+import { libraryAppliance } from "@/src/lib/part-family";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +46,20 @@ export default async function MachinePage({ params }: { params: Promise<{ id: st
   const [d, history, checks, pendingNotes, dispositionHistory] = await Promise.all([machineDetail(db, machineNo), machineHistory(db, machineNo), openLocationChecks(db, machineNo), pendingMachineNotes(db, machineNo), partDispositionHistory(db, machineNo)]);
   if (!d) notFound();
   const { machine: m, bom, parts } = d;
+  const machineScope=[m.machineNo,m.brandKey,m.modelKey];
+  let sharedResearch:SharedProductResearch[]=[];
+  let sharedResearchUnavailable=false;
+  if(bom?.status==="found"&&m.identityStatus==="ok"){
+    try{sharedResearch=await readSharedProductResearch(db,machineScope);}
+    catch{sharedResearchUnavailable=true;}
+  }
+  const sharedByKey=new Map(sharedResearch.map(r=>[r.key,r]));
+  const planningByKey=new Map(parts.map(p=>[canonicalizeMpn(p.bomMpnDisplay),researchPlanning({
+    mpn:p.bomMpnDisplay,family:p.part_family,state:p.state,prefilter:p.prefilter,suspect:p.suspect,
+    removalMinutes:p.removal.minutes,packagingCost:p.packaging_cost==null?null:Number(p.packaging_cost),
+    shipLabelCost:p.ship_cost==null?null:Number(p.ship_cost),appliance:libraryAppliance(m.applianceType)
+  },sharedByKey.get(canonicalizeMpn(p.bomMpnDisplay)),d.settings,d.settings.marketStaleDays)]));
+  const reviewFirst=[...planningByKey.values()].filter(p=>p.status==="review_first").length;
   const diagrams = m.identityStatus === "ok" ? await getModelDiagrams(db, m) : undefined;
   const diagramReferences = diagramReferencesByMpn(diagrams?.evidence.sections ?? []);
   const qualified = parts.filter((p) => p.qualification?.result === "QUALIFIED" && !p.state);
@@ -140,9 +159,15 @@ export default async function MachinePage({ params }: { params: Promise<{ id: st
         averagePrice: p.avg_price == null ? null : Number(p.avg_price), researchedAt: p.researched_at,
         prefilter: p.prefilter, state: p.state, forceResearch:p.force_research
       }))} />}
+      {bom?.status==="found"&&parts.length>0&&<div className="card mb-3 p-3 text-sm">
+        <h2 className="font-semibold">Harvest planning · shared SOLD evidence</h2>
+        {sharedResearchUnavailable?<p className="text-wait">Research database unavailable. Existing qualification is unaffected.</p>:<p>{sharedResearch.length} exact BOM MPNs with saved evidence · {reviewFirst} review-first candidates (not qualified).</p>}
+        <p className="text-xs text-muted">The SOLD evidence column uses saved reviewed partial sales and the existing cost settings. It never substitutes combined query results, treats missing demand as zero, or changes qualification. Review-first means observed partial units meet the current count threshold and estimated contribution is positive; all existing qualification, condition and sell-through gates still apply.</p>
+        <a href="#machine-research" className="text-accent underline text-xs">Go to research workspace</a>
+      </div>}
       <div className="card overflow-x-auto">
         <table className="w-full text-sm">
-          <thead><tr><th>Diagram</th><th>MPN</th><th>Description</th><th>Family</th><th className="num">Min</th><th className="num">New $</th><th className="num">Break-even</th><th>Qualification</th><th title="Sales events imported via the Roadrunner CSV on MPNs; not live eBay listing or sale status.">Roadrunner history</th><th>State</th></tr></thead>
+          <thead><tr><th>Diagram</th><th>MPN</th><th>Description</th><th>Family</th><th className="num">Min</th><th className="num">New $</th><th className="num">Break-even</th><th>Qualification</th><th>Shared SOLD evidence / planning</th><th title="Sales events imported via the Roadrunner CSV on MPNs; not live eBay listing or sale status.">Roadrunner history</th><th>State</th></tr></thead>
           <tbody>
             {parts.map((p) => (
               <tr key={p.mpn_canonical} className={p.state ? "opacity-50" : ""}>
@@ -154,6 +179,7 @@ export default async function MachinePage({ params }: { params: Promise<{ id: st
                 <td className="num">{p.new_price_min ? Number(p.new_price_min).toFixed(2) : ""}</td>
                 <td className="num">{p.qualification?.economics ? usd(p.qualification.economics.breakEven) : ""}</td>
                 <td>{p.prefilter && p.market === "missing" ? <span className="pill pill-mute" title={p.prefilter}>skipped</span> : <QualificationPill v={p.qualification} market={p.market} />}</td>
+                <td><MachineResearchPlanningCell plan={planningByKey.get(canonicalizeMpn(p.bomMpnDisplay))!} unavailable={sharedResearchUnavailable} /></td>
                 <td><RoadrunnerHistory p={p.roadrunner} /></td>
                 <td>{p.state === "pulled"
                   ? <PartDispositionControl machineNo={m.machineNo} mpn={p.mpn_canonical} disposition={p.disposition} soldPrice={p.soldPrice} repairMachineNo={p.repairMachineNo} token={p.partToken} action={setPartDispositionAction} />
