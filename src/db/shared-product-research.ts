@@ -43,6 +43,7 @@ export async function readSharedProductResearch(db:Db,scope:unknown):Promise<Sha
 export async function saveSharedProductResearch(db:Db,scope:unknown,input:unknown):Promise<SharedProductResearch>{
   const {machineNo,membership}=machineMembership(scope);
   const {o,key,hash}=observationIdentity(input);
+  if(o.batchScreening)throw new SharedResearchError("Use batch save for batch screening evidence.");
   if(JSON.stringify(o).length>200000)throw new SharedResearchError("Observation too large.");
   const result=await db.execute(sql`
     with allowed as (select mpn_key from (${membership}) m where mpn_key=${key}),
@@ -62,4 +63,38 @@ export async function saveSharedProductResearch(db:Db,scope:unknown,input:unknow
   }
   if(!row)throw new SharedResearchError("Machine/model or exact BOM MPN changed, or save could not be confirmed. Reload and retry.");
   return decode(row);
+}
+
+/** Single atomic batch write; all requested MPNs must still belong to this exact BOM.
+ * A listing row is attributable to at most one requested MPN. No headline values survive. */
+export async function saveSharedBatchResearch(db:Db,scope:unknown,input:unknown):Promise<SharedProductResearch[]>{
+  if(!Array.isArray(input)||input.length<1||input.length>5)throw new SharedResearchError("Select one batch of reviewed evidence.");
+  const items=input.map(observationIdentity);
+  const first=items[0].o;
+  const batch=first.batchScreening;
+  if(!batch||items.some(x=>!x.o.batchScreening||JSON.stringify(x.o.batchScreening)!==JSON.stringify(batch)||x.o.windowStart!==first.windowStart||x.o.windowEnd!==first.windowEnd||x.o.observedAt!==first.observedAt||x.o.rowReview?.copiedRowCount!==first.rowReview?.copiedRowCount))throw new SharedResearchError("Inconsistent batch provenance.");
+  const rowKeys=items.flatMap(x=>x.o.rowReview!.selected.map(r=>r.listingId??"paste:"+r.pasteRow));
+  if(new Set(items.map(x=>x.key)).size!==items.length||new Set(rowKeys).size!==rowKeys.length||JSON.stringify(input).length>200000)throw new SharedResearchError("Duplicate MPN or listing row, or batch exceeds size limit.");
+  const {machineNo,membership}=machineMembership(scope);
+  const requested=batch.queryMpns.map(canonicalizeMpn);
+  const payload=JSON.stringify(items.map(({o,key,hash})=>({hash,key,mpn:o.mpn,window_end:o.windowEnd,observed_at:o.observedAt,observation:o})));
+  const allowed=sql`select count(*)::int n from (${membership}) m where m.mpn_key in (select jsonb_array_elements_text(${JSON.stringify(requested)}::jsonb))`;
+  const incoming=sql`select * from jsonb_to_recordset(${payload}::jsonb) as p(hash text,key text,mpn text,window_end date,observed_at timestamptz,observation jsonb)`;
+  const result=await db.execute(sql`
+    with eligible as (${allowed}), incoming as (${incoming}), added as (
+      insert into product_research_observations(evidence_hash,mpn_key,mpn_display,origin_machine_no,window_end,observed_at,observation)
+      select p.hash,p.key,p.mpn,${machineNo},p.window_end,p.observed_at,p.observation from incoming p cross join eligible e where e.n=${requested.length}
+      on conflict(evidence_hash) do nothing returning evidence_hash,mpn_key,origin_machine_no,observation
+    )
+    select evidence_hash,mpn_key,origin_machine_no,observation from added
+    union all select o.evidence_hash,o.mpn_key,o.origin_machine_no,o.observation from product_research_observations o join incoming p on p.hash=o.evidence_hash cross join eligible e where e.n=${requested.length} and not exists(select 1 from added a where a.evidence_hash=o.evidence_hash)
+  `);
+  let stored=result.rows as StoredRow[];
+  if(stored.length!==items.length){
+    // A concurrent identical save may not be visible to the original statement snapshot.
+    const retry=await db.execute(sql`select o.mpn_key,o.origin_machine_no,o.observation from product_research_observations o join (${incoming}) p on p.hash=o.evidence_hash cross join (${allowed}) e where e.n=${requested.length}`);
+    stored=retry.rows as StoredRow[];
+  }
+  if(stored.length!==items.length)throw new SharedResearchError("Batch save not confirmed. BOM may have changed. Retry safely after refresh.");
+  return stored.map(decode);
 }

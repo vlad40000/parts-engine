@@ -50,6 +50,7 @@ export const productObservationSchema = z.object({
   operatorReviewed: z.literal(true),
   scope: z.literal("query_results_unverified").default("query_results_unverified"),
   rowReview: rowReviewSchema.optional(),
+  batchScreening: z.object({queryMpns:z.array(z.string().refine(s=>validResearchMpn(s)===s)).min(2).max(5),windowBasis:z.enum(["copied_dates","operator_confirmed_dates","last90_calendar_estimate"])}).strict().optional(),
   sold90: quantity, averageItemCents: cents, averageShippingCents: cents,
   sellThroughBps: percent, freeShippingBps: percent, sellerCount: quantity
 }).strict().superRefine((o,ctx) => {
@@ -65,6 +66,10 @@ export const productObservationSchema = z.object({
     ctx.addIssue({code:"custom",message:"Zero reported units cannot have sale-price/shipping averages or positive seller count."});
   if (o.rowReview?.selected.some(r=>r.lastSold<o.windowStart||r.lastSold>o.windowEnd))
     ctx.addIssue({code:"custom",message:"Selected last-sold dates must be within the displayed window."});
+  if(o.batchScreening){
+    const keys=o.batchScreening.queryMpns.map(canonicalizeMpn);
+    if(new Set(keys).size!==keys.length||!keys.includes(canonicalizeMpn(o.mpn))||!o.rowReview||[o.sold90,o.averageItemCents,o.averageShippingCents,o.sellThroughBps,o.freeShippingBps,o.sellerCount].some(v=>v!==null))ctx.addIssue({code:"custom",message:"Batch evidence requires distinct exact query MPNs, reviewed rows, and no combined headline metrics."});
+  }
   if (o.averageItemCents === 0)
     ctx.addIssue({code:"custom",message:"Enter a positive reported item price or leave it unknown."});
 });

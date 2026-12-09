@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { readFileSync } from "node:fs";
 import { sql } from "drizzle-orm";
 import type { Db } from "../src/db/types";
-import { saveSharedProductResearch,readSharedProductResearch,observationIdentity } from "../src/db/shared-product-research";
+import { saveSharedProductResearch,readSharedProductResearch,observationIdentity,saveSharedBatchResearch } from "../src/db/shared-product-research";
 import { makeProductObservation } from "../src/lib/product-research";
 import { reusableSharedEvidence,sharedSummary } from "../src/lib/shared-product-research";
 const now=new Date("2026-12-09T18:00:00Z");
@@ -40,6 +40,18 @@ describe("shared Product Research",()=>{
       await expect(saveSharedProductResearch(db,["1","B","M2"],o)).rejects.toThrow();
       await saveSharedProductResearch(db,["1","B","M1"],{...o,averageItemCents:1600});
       expect(Number((await db.execute(sql`select count(*) n from product_research_observations`)).rows[0].n)).toBe(2);
+      expect((await db.execute(sql`select * from market_facts`)).rows).toEqual([]);
+      await pg.exec("insert into model_part_edges values ('B','M1','DEF456'),('B','M2','DEF456');");
+      const meta={queryMpns:["ABC-123","DEF456"],windowBasis:"operator_confirmed_dates" as const};
+      const x={...o,averageItemCents:null,batchScreening:meta,rowReview:{...review,copiedRowCount:2}};
+      const y={...x,mpn:"DEF456",rowReview:{...x.rowReview,selected:[{...review.selected[0],pasteRow:2}]}};
+      await expect(saveSharedBatchResearch(db,["3","B","M3"],[x,y])).rejects.toThrow();
+      await expect(saveSharedBatchResearch(db,["1","B","M1"],[x,{...y,rowReview:x.rowReview}])).rejects.toThrow();
+      await expect(saveSharedProductResearch(db,["1","B","M1"],x)).rejects.toThrow();
+      const saved=await saveSharedBatchResearch(db,["1","B","M1"],[x,y]);expect(saved).toHaveLength(2);
+      expect((await saveSharedBatchResearch(db,["1","B","M1"],[x,y])).length).toBe(2);
+      expect(Number((await db.execute(sql`select count(*) n from product_research_observations`)).rows[0].n)).toBe(4);
+      expect((await readSharedProductResearch(db,["2","B","M2"])).find(r=>r.key==="DEF456")?.batchScreening).toBe(true);
       expect((await db.execute(sql`select * from market_facts`)).rows).toEqual([]);
     }finally{await pg.close();}
   },20000);

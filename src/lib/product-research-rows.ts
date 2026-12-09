@@ -74,7 +74,7 @@ export function summarizeProductRows(rows:readonly Pick<ProductResearchRow,"unit
 }
 
 const cleanLines=(raw:string)=>raw.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
-function parsePlainRows(raw:string,exact:RegExp):ProductResearchRow[]{
+function parsePlainRows(raw:string,exact:RegExp,allowDuplicateCandidates=false):ProductResearchRow[]{
   const lines=cleanLines(raw);
   const header=["Listing","Actions","Avg sold price","Avg shipping","Total sold","Item sales","Bids","Date last sold"];
   const at=lines.findIndex((_,i)=>header.every((v,j)=>lines[i+j]===v));
@@ -94,7 +94,7 @@ function parsePlainRows(raw:string,exact:RegExp):ProductResearchRow[]{
     const row=rowSchema.parse({listingId:null,pasteRow:rows.length+1,units:Number(c[8].replaceAll(",","")),averageItemCents:dollars(c[4]),averageShippingCents:/^(?:–|—|-)$/.test(c[6])?null:dollars(c[6]),itemSalesCents:dollars(c[9]),lastSold:date(c[11])});
     const title=c[2];
     const fingerprint=JSON.stringify([normalized(title).toLowerCase(),row.units,row.averageItemCents,row.averageShippingCents,row.itemSalesCents,row.lastSold]);
-    if(seen.has(fingerprint))throw Error("Repeated indistinguishable rows; copy one page only. Listing IDs are absent.");
+    if(!allowDuplicateCandidates&&seen.has(fingerprint))throw Error("Repeated indistinguishable rows; copy one page only. Listing IDs are absent.");
     seen.add(fingerprint);
     rows.push({...row,rowKey:"paste:"+row.pasteRow,title,exactTitleToken:exact.test(title),reviewWarning:/\b(?:kit|bundle|set|lot|pack|for parts|not working|fuse|cut.?off|compatible|fits|replacement)\b|&/i.test(title)?"Review components, kit contents and comparability":null});
     i+=12;
@@ -134,4 +134,10 @@ export function parseResearchClipboard(raw:string,mpn:string){
   const rows=parseProductResearchRows(raw,mpn);
   const headline=parseCopiedQueryFields(raw,mpn);
   return {rows,headline};
+}
+
+/** Batch screening alone may retain suspect plain-text duplicates for quarantine. */
+export function parseBatchPlainRows(raw:string):ProductResearchRow[]{
+  if(raw.length>250000||/<(?:[a-z!/])/i.test(raw))throw Error("Paste only supported plain text, not HTML.");
+  return parsePlainRows(raw,/(?!)/,true);
 }

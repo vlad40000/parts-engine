@@ -1,6 +1,6 @@
 "use server";
 import { getDb } from "@/src/db";
-import { readSharedProductResearch, saveSharedProductResearch, SharedResearchError } from "@/src/db/shared-product-research";
+import { readSharedProductResearch, saveSharedProductResearch, saveSharedBatchResearch, SharedResearchError } from "@/src/db/shared-product-research";
 import type { SharedProductResearch } from "@/src/lib/shared-product-research";
 type ReadResult={ok:true;rows:SharedProductResearch[]}|{ok:false;message:string};
 type SaveResult={ok:true;row:SharedProductResearch}|{ok:false;message:string};
@@ -20,4 +20,8 @@ export async function loadSharedProductResearchAction(scope:unknown):Promise<Rea
 }
 export async function saveSharedProductResearchAction(scope:unknown,observation:unknown):Promise<SaveResult>{
   try{return {ok:true,row:await saveSharedProductResearch(await getDb(),scope,observation)};}catch(e){return {ok:false,message:message(e)};}
+}
+
+export async function saveSharedBatchResearchAction(scope:unknown,observations:unknown):Promise<ReadResult>{
+  try{return {ok:true,rows:await saveSharedBatchResearch(await getDb(),scope,observations)};}catch(e){return {ok:false,message:message(e)};}
 }
