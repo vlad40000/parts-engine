@@ -1,10 +1,13 @@
 import { canonicalizeMpn } from "./mpn";
+import { classifyFamily,type PartFamily } from "./part-family";
 import { validResearchMpn } from "./ebay-sold-preview";
 import { parseBatchPlainRows,buildRowReview,summarizeProductRows,type ProductResearchRow } from "./product-research-rows";
 import { productResearchWindow,productObservationSchema,type ProductObservation } from "./product-research";
 
 export type BatchWindowBasis="copied_dates"|"operator_confirmed_dates"|"last90_calendar_estimate";
-export type BatchRow=ProductResearchRow&{matches:string[];reason:string|null;blocked:boolean;recommended:boolean};
+export type BatchPart={mpn:string;description:string;family:PartFamily};
+export type BatchReviewGroup={key:string;mpn:string;identifiers:string[];rowKeys:string[]};
+export type BatchRow=ProductResearchRow&{matches:string[];reason:string|null;blocked:boolean;recommended:boolean;alternateIds:string[];groupKey:string|null};
 export type BatchPreview={rows:BatchRow[];windowStart:string;windowEnd:string;windowBasis:BatchWindowBasis;combinedAverageCents:number|null;reconciles:boolean|null};
 export function batchMpns(input:readonly string[]):string[]{
   if(input.length<2||input.length>5||input.some(s=>validResearchMpn(s)!==s)||new Set(input.map(canonicalizeMpn)).size!==input.length)throw Error("Choose 2–5 distinct exact MPNs.");
@@ -26,7 +29,36 @@ function date(s:string){
   if(d.getUTCMonth()!==month||d.getUTCDate()!==Number(m[2])||d.getUTCFullYear()!==Number(m[3]))throw Error("Invalid displayed date.");
   return d.toISOString().slice(0,10);
 }
-export function parseBatchClipboard(raw:string,mpns:readonly string[],now=new Date()):BatchPreview{
+// Remove only recognizable sales boilerplate and contextual appliance model references.
+// Never remove a requested MPN or infer supersession from a title.
+function cleanTitle(title:string,mpn:string){
+  return title.replace(/\b(?:same[- ]day|next[- ]day|free|fast|expedited)\s+ship(?:ping)?\b/gi," ")
+    .replace(/\b(?:\d+\s*[- ]?\s*(?:day|days|month|months|year|years)\s+)?warranty\b/gi," ")
+    .replace(/\b(?:\d+(?:\.\d+)?\s*(?:v(?:olts?)?|rpm|hz|watts?|amps?))\b/gi," ")
+    .replace(/\b(?:for|from|fits|model(?:\s*(?:no|number|#))?)\s+([A-Z]{2,6}\d{3,7}[A-Z]{1,5}\d{0,3})\b/gi,(full,id:string)=>token(mpn).test(id)?full:" ")
+    .replace(/\b(?:for|from|fits|model(?:\s*(?:no|number|#))?)\s+(?:washer|dryer)\s+([A-Z]{2,6}\d{3,7}[A-Z]{1,5}\d{0,3})\b/gi,(full,id:string)=>token(mpn).test(id)?full:" ")
+    .replace(/\s*&\s*(?=[*.,!]*\s*$)/g," ").replace(/[*]+/g," ").trim();
+}
+const damaged=/\b(?:untested|un[\s-]*tested|not[\s-]+tested|as[\s-]*is|for[\s-]+parts|not[\s-]+working|non[\s-]*working|defective|damaged|broken|crack(?:ed|s)?|scratch(?:es|ed)?|dents?|chipp?ed|missing|repair(?:ed)?|condition unknown|read description)\b/i;
+const bundle=/\b(?:kit|bundle|set|lot|pack|pair|combo|with harness|w\/\s*harness|with motor|with board|with panel|with element|and harness|and motor|and board|and panel|and element)\b/i;
+function listingFamily(title:string):PartFamily{
+  if(/\b(?:touch[\s-]*pad|user interface|display|keypad|control panel|panel[\s-]*ui)\b/i.test(title)&&!/\b(?:shell|housing|bare|fascia only)\b/i.test(title))return "ui_panel";
+  if(/\b(?:shell|housing|fascia|console cover)\b/i.test(title)&&!/\b(?:motor|pump|valve)\b/i.test(title))return "door_panel";
+  return classifyFamily(title);
+}
+export function batchReviewGroups(rows:readonly BatchRow[]):BatchReviewGroup[]{
+  const groups=new Map<string,BatchReviewGroup>();
+  for(const r of rows){
+    if(!r.groupKey||r.blocked)continue;
+    const g=groups.get(r.groupKey)??{key:r.groupKey,mpn:r.matches[0],identifiers:r.alternateIds,rowKeys:[]};
+    g.rowKeys.push(r.rowKey);groups.set(r.groupKey,g);
+  }
+  return [...groups.values()];
+}
+export function recommendNextBatchSize(current:number,rowCount:number,reconciles:boolean|null):number{
+  return rowCount>=50||reconciles===false?Math.min(current,3):current;
+}
+export function parseBatchClipboard(raw:string,mpns:readonly string[],now=new Date(),parts:readonly BatchPart[]=[]):BatchPreview{
   const query=batchKeywords(mpns);
   if(raw.length>250000||/<(?:[a-z!/])/i.test(raw))throw Error("Paste text only.");
   const lines=raw.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
@@ -42,11 +74,21 @@ export function parseBatchClipboard(raw:string,mpns:readonly string[],now=new Da
   const rows=source.map(r=>{
     const matches=mpns.filter(m=>token(m).test(r.title));
     const duplicate=(fingerprints.get(fingerprint(r))??0)>1;
-    const blocked=duplicate||matches.length!==1;
-    const extraIdentifiers=(r.title.match(/[A-Z0-9][A-Z0-9._/-]{4,}/gi)??[]).filter(t=>/\d/.test(t)&&!matches.some(m=>t.toUpperCase()===m.toUpperCase()));
-    const ambiguous=r.reviewWarning!==null||/\b(?:untested|as.?is|repair|defective|damaged|harness|assembly|condition unknown)\b/i.test(r.title)||extraIdentifiers.length>0;
-    const reason=duplicate?"Possible duplicate — excluded without listing IDs":matches.length===0?"No exact requested MPN — excluded":matches.length>1?"Multiple requested MPNs — excluded":ambiguous?"Check other identifiers, condition or included components":null;
-    return {...r,matches,blocked,reason,recommended:!blocked&&!ambiguous,exactTitleToken:matches.length===1};
+    const target=matches[0];
+    const clean=target?cleanTitle(r.title,target):r.title;
+    const expected=parts.find(p=>p.mpn===target);
+    const actual=listingFamily(clean);
+    // Preserve identifiers that could be other OEM numbers; only explicit contextual
+    // model strings and electrical specs are stripped. No alias or fitment inference.
+    const alternateIds=[...new Set((clean.match(/[A-Z0-9][A-Z0-9._/-]{4,}/gi)??[]).filter(t=>/\d/.test(t)&&!matches.some(m=>t.toUpperCase()===m.toUpperCase())).map(t=>t.toUpperCase()))].sort();
+    const badCondition=damaged.test(r.title);
+    const multipleComponents=bundle.test(clean)||/\b(?:with|includes?)\s+(?:a\s+)?(?:control|pump|motor|harness|board|panel|element|thermostat|fuse)\b/i.test(clean);
+    const mismatch=Boolean(expected&&expected.family!=="other"&&actual!=="other"&&actual!==expected.family);
+    const ambiguousFamily=Boolean(expected&&(expected.family==="other"||actual==="other"));
+    const blocked=duplicate||matches.length!==1||badCondition||mismatch;
+    const groupKey=!blocked&&!multipleComponents&&!ambiguousFamily&&alternateIds.length>0&&expected?JSON.stringify([target,expected.family,alternateIds]):null;
+    const reason=duplicate?"Possible duplicate — excluded without listing IDs":matches.length===0?"No exact requested MPN — excluded":matches.length>1?"Multiple requested MPNs — excluded":badCondition?"Damaged, untested or non-comparable condition — excluded":mismatch?"Listing family "+actual+" differs from BOM "+expected!.family+" — excluded":multipleComponents?"Kit, bundle or additional component — review individually":ambiguousFamily?"Unclear part family — review individually":alternateIds.length>0?"Additional identifiers — confirm exact comparable part":null;
+    return {...r,matches,blocked,reason,recommended:!blocked&&reason===null,exactTitleToken:matches.length===1,alternateIds,groupKey};
   });
   const context=lines.slice(at,header), ranges=context.filter(s=>dateRange.test(s));
   if(ranges.length>1)throw Error("Multiple displayed date ranges.");
