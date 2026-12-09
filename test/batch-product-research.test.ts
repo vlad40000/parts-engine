@@ -1,5 +1,5 @@
 import {describe,it,expect} from "vitest";
-import {batchResearchUrl,parseBatchClipboard,buildBatchObservations} from "../src/lib/batch-product-research";
+import {batchResearchUrl,parseBatchClipboard,buildBatchObservations,batchReviewGroups,recommendNextBatchSize,type BatchPart} from "../src/lib/batch-product-research";
 import {summarizeProductRows} from "../src/lib/product-research-rows";
 import {reusableSharedEvidence,sharedSummary} from "../src/lib/shared-product-research";
 const now=new Date("2026-12-09T18:00:00Z");
@@ -28,7 +28,7 @@ describe("manual batch screening",()=>{
   it("quarantines duplicate, missing and multi-target rows; only suggests clean matches",()=>{
     const p=parseBatchClipboard(raw,mpns,now);
     expect(p.rows.map(r=>r.recommended)).toEqual([true,false,false,false,false,false,false,false]);
-    expect(p.rows.map(r=>r.blocked)).toEqual([false,false,false,true,true,true,true,false]);
+    expect(p.rows.map(r=>r.blocked)).toEqual([false,false,false,true,true,true,true,true]);
     expect(p.windowBasis).toBe("last90_calendar_estimate");
     expect(summarizeProductRows(p.rows).units).toBe(10);
     expect(()=>parseBatchClipboard(raw.replace("Used","New"),mpns,now)).toThrow();
@@ -87,5 +87,50 @@ describe("26-row observed batch shape, sanitized",()=>{
     expect(summarizeProductRows(p.rows.filter(r=>r.matches.includes(mpns[0])))).toMatchObject({units:7,itemSalesCents:6978,averageItemCents:997});
     expect(summarizeProductRows(p.rows.filter(r=>r.matches.includes(mpns[1])))).toMatchObject({units:12,itemSalesCents:78478,averageItemCents:6540});
     expect(p.rows.filter(r=>r.reason?.includes("duplicate")).length).toBe(2);
+  });
+});
+
+describe("BOM-aware screening and grouped review",()=>{
+  const targets=["W11793906","W11543994","W11026785","W11569437","W11596129"];
+  const parts:BatchPart[]=[
+    {mpn:targets[0],description:"Panel-Ui",family:"ui_panel"},
+    {mpn:targets[1],description:"Electronic Control Board",family:"control_board"},
+    {mpn:targets[2],description:"Washer Drive Motor",family:"motor"},
+    {mpn:targets[3],description:"Washer Control Panel Touch Pad",family:"ui_panel"},
+    {mpn:targets[4],description:"Ui Mounting Harness",family:"ui_panel"}
+  ];
+  const sample=[
+    row("OEM Maytag washer drive motor W11026785 for MVW6230HW3","$30.00",4,"$120.00"),
+    row("Whirlpool OEM washer control board W11543994 *Same Day Shipping & 60 Days Warranty*","$49.94",1,"$49.94"),
+    row("Whirlpool drive motor W10677723 W11026785","$37.55",1,"$37.55","Oct 2, 2026"),
+    row("Whirlpool drive motor W11026785 W10677723","$37.55",1,"$37.55","Nov 24, 2026"),
+    row("Washer fascia SCRATCHES/BROKEN TAB W11793906","$113.95",1,"$113.95"),
+    row("Washer control board W11543994 untested","$35.96",1,"$35.96"),
+    row("W11127499 W11569437 console shell used","$20.00",1,"$20.00"),
+    row("W11596129 control board","$50.00",1,"$50.00"),
+    row("Washer drive motor W11026785 120V 1625RPM","$40.00",1,"$40.00"),
+    row("W11543994 control board with harness","$70.00",1,"$70.00"),
+    row("Maytag W11793906 control panel","$163.78",1,"$163.78"),
+    row("UI mounting harness W11596129","$20.00",1,"$20.00"),
+  ];
+  it("ignores contextual model numbers, specs and marketing, groups alternate OEM numbers, excludes damaged and wrong-family evidence",()=>{
+    const p=parseBatchClipboard(head.replace(mpns.join(" OR "),targets.join(" OR "))+"\n"+sample.join("\n"),targets,now,parts);
+    expect(p.rows.map(r=>r.recommended)).toEqual([true,true,false,false,false,false,false,false,true,false,true,true]);
+    expect(p.rows.map(r=>r.blocked)).toEqual([false,false,false,false,true,true,true,true,false,false,false,false]);
+    const groups=batchReviewGroups(p.rows);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({mpn:"W11026785",identifiers:["W10677723"],rowKeys:["paste:3","paste:4"]});
+    expect(()=>buildBatchObservations(targets,p,["paste:5"],true,now)).toThrow();
+    const o=buildBatchObservations(targets,p,["paste:1","paste:2","paste:3","paste:4","paste:9","paste:11"],true,now);
+    expect(o).toHaveLength(3);
+    const motor=sharedSummary(o.find(x=>x.mpn==="W11026785")!,"1");
+    expect(motor.reviewedUnits).toBe(7);
+    expect(motor.reviewedShippingCents).toBe(0);
+  });
+  it("caps subsequent batches after likely saturation, but never grows automatically",()=>{
+    expect(recommendNextBatchSize(5,50,true)).toBe(3);
+    expect(recommendNextBatchSize(5,20,false)).toBe(3);
+    expect(recommendNextBatchSize(2,50,false)).toBe(2);
+    expect(recommendNextBatchSize(5,20,true)).toBe(5);
   });
 });
