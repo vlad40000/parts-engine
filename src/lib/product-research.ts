@@ -18,11 +18,13 @@ export const productObservationSchema = z.object({
   marketplace: z.literal("EBAY-US"), condition: z.literal("used"), currency: z.literal("USD"),
   observedAt: z.string().datetime(), windowStart: date, windowEnd: date,
   operatorReviewed: z.literal(true),
+  scope: z.literal("query_results_unverified").default("query_results_unverified"),
   sold90: quantity, averageItemCents: cents, averageShippingCents: cents,
   sellThroughBps: percent, freeShippingBps: percent, sellerCount: quantity
 }).strict().superRefine((o,ctx) => {
-  if (Date.parse(o.windowEnd) - Date.parse(o.windowStart) !== 89 * dayMs)
-    ctx.addIssue({code:"custom",message:"Enter the actual 90-day inclusive date range shown in Product Research."});
+  // Read legacy draft observations as unverified; new entries use the observed eBay date convention.
+  if (![89,90].includes((Date.parse(o.windowEnd) - Date.parse(o.windowStart))/dayMs))
+    ctx.addIssue({code:"custom",message:"Enter the date range shown in Product Research."});
   const age = Date.parse(o.observedAt.slice(0,10)) - Date.parse(o.windowEnd);
   if (age < -dayMs || age > dayMs)
     ctx.addIssue({code:"custom",message:"The last-90-days window must end today or an adjacent calendar day (time zone allowance)."});
@@ -48,9 +50,11 @@ function metric(raw:string, kind:"quantity"|"money"|"percent"):number|null {
   return value;
 }
 export function makeProductObservation(mpn:string,f:ProductFields,reviewed:boolean,now=new Date()):ProductObservation {
+  if (Date.parse(f.windowEnd) - Date.parse(f.windowStart) !== 90 * dayMs)
+    throw new Error("Enter the actual dates shown for Last 90 days (end minus start = 90 calendar days).");
   return productObservationSchema.parse({
     mpn,source:"ebay_product_research_manual",marketplace:"EBAY-US",condition:"used",currency:"USD",
-    observedAt:now.toISOString(),windowStart:f.windowStart,windowEnd:f.windowEnd,operatorReviewed:reviewed,
+    observedAt:now.toISOString(),windowStart:f.windowStart,windowEnd:f.windowEnd,operatorReviewed:reviewed,scope:"query_results_unverified",
     sold90:metric(f.sold90,"quantity"),averageItemCents:metric(f.averageItem,"money"),
     averageShippingCents:metric(f.averageShipping,"money"),sellThroughBps:metric(f.sellThrough,"percent"),
     freeShippingBps:metric(f.freeShipping,"percent"),sellerCount:metric(f.sellerCount,"quantity")
