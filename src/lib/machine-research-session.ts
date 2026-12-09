@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { validResearchMpn } from "./ebay-sold-preview";
 import { canonicalizeMpn } from "./mpn";
+import { productObservationSchema, type ProductObservation } from "./product-research";
 
 export const MAX_SAMPLE = 500;
 export const MAX_OBSERVATIONS = 1000;
@@ -18,7 +19,8 @@ const sessionSchema = z.object({
   queue: z.array(mpnSchema).max(5000),
   index: z.number().int().nonnegative(),
   outcomes: z.array(z.object({mpn: mpnSchema, outcome: z.enum(["reviewed","skipped"])}).strict()).max(5000),
-  observations: z.array(observationSchema).max(MAX_OBSERVATIONS)
+  observations: z.array(observationSchema).max(MAX_OBSERVATIONS),
+  productObservations: z.array(productObservationSchema).max(MAX_OBSERVATIONS).default([])
 }).strict().superRefine((s, ctx) => {
   const keys = new Set(s.queue.map(canonicalizeMpn));
   const outcomeKeys = new Set(s.outcomes.map(o => o.mpn));
@@ -26,7 +28,7 @@ const sessionSchema = z.object({
       || s.index >= Math.max(1,s.queue.length)) ctx.addIssue({code:"custom",message:"Invalid saved queue"});
 });
 export type ResearchSession = z.infer<typeof sessionSchema>;
-export const emptyResearchSession = (): ResearchSession => ({version:1,queue:[],index:0,outcomes:[],observations:[]});
+export const emptyResearchSession = (): ResearchSession => ({version:1,queue:[],index:0,outcomes:[],observations:[],productObservations:[]});
 export function readResearchSession(raw: string | null): ResearchSession {
   if (raw === null) return emptyResearchSession();
   if (raw.length > 3_000_000) throw new Error("Saved research exceeds the supported size.");
@@ -64,12 +66,13 @@ export function sampleStats(prices: readonly (number|null)[]) {
 export function beginResearchSession(s:ResearchSession, queue:string[]):ResearchSession {
   return sessionSchema.parse({...s,queue,index:0,outcomes:[]});
 }
-export function finishResearchItem(s:ResearchSession,outcome:"reviewed"|"skipped",observation?:SampleObservation):ResearchSession {
+export function finishResearchItem(s:ResearchSession,outcome:"reviewed"|"skipped",observation?:SampleObservation, productObservation?:ProductObservation):ResearchSession {
   const mpn=s.queue[s.index];
-  if (!mpn || (observation && (observation.mpn !== mpn || outcome !== "reviewed"))) throw new Error("Observation does not match selected MPN.");
+  if (!mpn || (observation && productObservation) || (observation && (observation.mpn !== mpn || outcome !== "reviewed")) || (productObservation && (productObservation.mpn !== mpn || outcome !== "reviewed"))) throw new Error("Observation does not match selected MPN.");
   const outcomes=[...s.outcomes.filter(o=>o.mpn!==mpn),{mpn,outcome}];
   const pending=s.queue.findIndex((p,i)=>i>s.index&&!outcomes.some(o=>o.mpn===p));
   const first=s.queue.findIndex(p=>!outcomes.some(o=>o.mpn===p));
   return sessionSchema.parse({...s,outcomes,index:pending>=0?pending:first>=0?first:s.index,
-    observations:observation?[...s.observations,observation]:s.observations});
+    observations:observation?[...s.observations,observation]:s.observations,
+    productObservations:productObservation?[...s.productObservations,productObservation]:s.productObservations});
 }
