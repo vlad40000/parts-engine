@@ -71,6 +71,13 @@
       "when": 1795107034575,
       "tag": "0009_model_diagrams",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796843000000,
+      "tag": "0010_product_research_observations",
+      "breakpoints": true
     }
   ]
 }

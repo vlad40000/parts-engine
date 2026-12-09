@@ -7,7 +7,7 @@ const fields = [
   ["sold90","Reported whole-query units sold (if available)"],["averageItem","Average item sold price (USD)"],["averageShipping","Average shipping (USD)"],
   ["sellThrough","Reported sell-through (%)"],["freeShipping","Reported free shipping (%)"],["sellerCount","Total sellers"]
 ] as const;
-export function ProductResearchEntry({mpn,disabled,onSave}:{mpn:string;disabled:boolean;onSave:(o:ProductObservation)=>boolean}){
+export function ProductResearchEntry({mpn,disabled,onSave}:{mpn:string;disabled:boolean;onSave:(o:ProductObservation)=>boolean|Promise<boolean>}){
   const [values,setValues]=useState<ProductFields>(empty);
   const [reviewed,setReviewed]=useState(false);
   const [message,setMessage]=useState("");
@@ -36,11 +36,11 @@ export function ProductResearchEntry({mpn,disabled,onSave}:{mpn:string;disabled:
     try{await copy(productResearchSearchUrl(mpn),"Part research URL");}
     catch(e){setError(e instanceof Error?e.message:"Use the generic Product Research link.");}
   }
-  function save(){
+  async function save(){
     try{
       if(raw.trim())throw new Error("Parse or clear the pending clipboard text before saving.");
       const o=makeProductObservation(mpn,values,reviewed,new Date(),ids.length?buildRowReview(rows,ids):undefined);
-      if(onSave(o)){setValues(empty());setReviewed(false);setError("");setRows([]);setIds([]);setRaw("");}
+      if(await onSave(o)){setValues(empty());setReviewed(false);setError("");setRows([]);setIds([]);setRaw("");}
     }catch(e){setError(e instanceof Error?e.message:"Could not save Product Research evidence.");}
   }
   return <section className="card mb-3 p-3">
@@ -72,7 +72,7 @@ export function ProductResearchEntry({mpn,disabled,onSave}:{mpn:string;disabled:
     </section>
     <label className="my-2 block text-sm"><input type="checkbox" checked={reviewed} disabled={disabled} onChange={e=>setReviewed(e.target.checked)}/> I checked the exact search MPN, Used condition, eBay US, SOLD and displayed date range. Headline metrics are query-level and unverified. I reviewed the comparability of any selected listing rows; they remain a partial sample.</label>
     {error && <p role="alert" className="text-sm text-stop">{error}</p>}
-    <button type="button" className="btn btn-primary" disabled={disabled||!reviewed||Boolean(raw.trim())} onClick={save}>Save Product Research &amp; next</button>
-    <p className="mt-2 text-xs text-muted">Operator-reported query aggregate; may include other MPNs. Stored locally, not independently verified or used for harvest qualification.</p>
+    <button type="button" className="btn btn-primary" disabled={disabled||!reviewed||Boolean(raw.trim())} onClick={()=>void save()}>Save Product Research &amp; next</button>
+    <p className="mt-2 text-xs text-muted">Operator-reported query aggregate; may include other MPNs. Saved as shared research evidence when the server confirms, not independently verified or used for harvest qualification.</p>
   </section>;
 }

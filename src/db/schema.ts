@@ -500,3 +500,20 @@ export const researchEvidenceRows = pgTable("research_evidence_rows", {
   check("research_evidence_comparability_valid", sql`${t.comparability} in ('unverified_aggregate','partial_exact_comparable','noncomparable','bundle_risk','unknown','owner_skip')`),
   check("research_evidence_row_valid", sql`${t.sourceRow} > 0 and ${t.inputMpnKey} ~ '^[A-Z0-9]{1,200}$'`)
 ]);
+
+/** Immutable manual Product Research evidence, separate from authoritative market facts. */
+export const productResearchObservations = pgTable("product_research_observations", {
+  evidenceHash: text("evidence_hash").primaryKey(),
+  mpnKey: text("mpn_key").notNull(),
+  mpnDisplay: text("mpn_display").notNull(),
+  originMachineNo: text("origin_machine_no").notNull(),
+  windowEnd: date("window_end").notNull(),
+  observedAt: timestamp("observed_at", {withTimezone:true}).notNull(),
+  observation: jsonb("observation").notNull(),
+  createdAt: timestamp("created_at", {withTimezone:true}).defaultNow().notNull()
+}, (t)=>[
+  index("product_research_mpn_window_idx").on(t.mpnKey,t.windowEnd,t.observedAt),
+  check("product_research_hash_valid",sql`${t.evidenceHash} ~ '^[a-f0-9]{64}$'`),
+  check("product_research_mpn_valid",sql`${t.mpnKey} ~ '^[A-Z0-9]{1,80}$' AND ${t.mpnKey} = regexp_replace(upper(${t.mpnDisplay}), '[^A-Z0-9]', '', 'g')`),
+  check("product_research_observation_valid",sql`jsonb_typeof(${t.observation}) = 'object' AND ${t.observation}->>'source' IS NOT DISTINCT FROM 'ebay_product_research_manual' AND ${t.observation}->>'mpn' IS NOT DISTINCT FROM ${t.mpnDisplay} AND ${t.observation}->>'windowEnd' IS NOT DISTINCT FROM ${t.windowEnd}::text`)
+]);
